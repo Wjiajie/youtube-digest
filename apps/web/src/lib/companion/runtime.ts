@@ -3,7 +3,7 @@ import type {
   Message,
   PendingAction,
 } from "./contracts";
-import { avatarControlSchema, normalizeAvatarCapabilities, type AvatarCapabilitiesSnapshot, type AvatarControl } from "./avatar-capabilities";
+import { avatarControlSchema, normalizeAvatarCapabilities, resolvePerformance, type AvatarCapabilitiesSnapshot, type AvatarControl } from "./avatar-capabilities";
 export type CompanionState = {
   memory?: { available: boolean; record: {
     revision: number;
@@ -110,6 +110,7 @@ export class CompanionRuntime {
   private firstAudioPending = false;
   private measurements: VoiceMetric[] = [];
   private avatarCapabilities: AvatarCapabilitiesSnapshot | null = null;
+  private performedTurn = -1;
   constructor(
     private update: (state: CompanionState) => void,
     private cue: (cue: AvatarControl, turn: number) => void,
@@ -125,7 +126,14 @@ export class CompanionRuntime {
   private applyCue(input: unknown, turn: number) {
     if (turn !== this.turn || !this.avatarCapabilities) return;
     const result = avatarControlSchema(this.avatarCapabilities).safeParse(input);
-    if (result.success) this.cue(result.data, turn);
+    if (result.success) {
+      this.performedTurn = turn;
+      this.cue(result.data, turn);
+    }
+  }
+  private ensurePerformance(turn: number) {
+    if (turn !== this.turn || this.performedTurn === turn || !this.avatarCapabilities) return;
+    for (const cue of resolvePerformance(this.avatarCapabilities, null).cues) this.applyCue(cue, turn);
   }
   private metric(name: VoiceMetric["name"], ms: number) {
     if (!Number.isFinite(ms) || ms < 0) return;
@@ -430,6 +438,13 @@ export class CompanionRuntime {
         this.providerAudioDone = false;
         this.voiceCaption = "";
         this.set({ phase: "thinking", subtitle: e.text });
+        if (
+          e.brain === "companion" &&
+          typeof e.text === "string" &&
+          e.text.trim() &&
+          (e.epoch === undefined || e.epoch >= this.audioEpoch)
+        )
+          void this.sendText(e.text, { modality: "voice" });
       }
       if (e.type === "delta") {
         clearTimeout(this.caption);
@@ -534,12 +549,17 @@ export class CompanionRuntime {
     this.silent = undefined;
     this.flush();
   }
-  async sendText(text: string) {
+  async sendText(
+    text: string,
+    options?: { modality?: "text" | "voice" },
+  ) {
     if (!text.trim()) return;
     this.interrupt();
     const turn = this.turn,
       abort = new AbortController();
     this.request = abort;
+    this.ensurePerformance(turn);
+    const modality = options?.modality === "voice" ? "voice" : "text";
     const spoken = this.state.voice;
     let answer = "",
       completed = false;
@@ -548,13 +568,19 @@ export class CompanionRuntime {
       this.textActive = true;
       this.send({ type: "text_begin" });
     }
-    this.set({ busy: true, phase: "thinking", subtitle: "", error: "" });
+    this.set({
+      busy: true,
+      phase: "thinking",
+      subtitle: modality === "voice" ? text : "",
+      error: "",
+    });
     try {
       const response = await companionRequest(
         {
           operation: "text",
           id: crypto.randomUUID(),
           text,
+          modality,
           capabilities: this.avatarCapabilities,
           actionId:
             this.state.actions.find((a) => a.kind !== "planning")?.id ?? null,

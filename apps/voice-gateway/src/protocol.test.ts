@@ -188,254 +188,53 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     modelId: "vrm-b",
     controls: [{ kind: "expression", id: "smile", label: "微笑" }],
   };
-  it("initializes voice with the loaded model's validated capability snapshot", async () => {
-    const original = bridgeHandler;
-    bridgeHandler = async (event, signal) => {
-      const result = await original(event, signal);
-      return event.kind === "initialize" && event.capabilities
-        ? { ...result, tools: [{ type: "function", name: "avatar_control", parameters: { enum: [event.capabilities.controls[0].id] } }] }
-        : result;
-    };
+  it("initializes voice with preferences only and zero provider tools", async () => {
     const { provider } = await connect(ids.nonce, avatarA);
-    expect(bridgeEvents.find((event) => event.kind === "initialize")?.capabilities).toEqual(avatarA);
-    expect(provider.sent.find((event: any) => event.type === "session.create").session.tools)
-      .toEqual([expect.objectContaining({ name: "avatar_control", parameters: { enum: ["happy"] } })]);
+    expect(bridgeEvents.find((event) => event.kind === "initialize")).toEqual({ kind: "initialize" });
+    const session = provider.sent.find((event: any) => event.type === "session.create").session;
+    expect(session.tools).toEqual([]);
+    expect(session.instructions).toBe("只转写用户语音。不要回答，不要调用工具。");
+    expect(session.audio.output.voice).toBe("test-voice");
   });
-  it("updates voice tools for a new model and ignores a late old snapshot", async () => {
-    const old = deferred<any>();
-    const original = bridgeHandler;
-    bridgeHandler = async (event, signal) => {
-      if (event.kind === "avatar_capabilities") {
-        if (event.capabilities?.revision === avatarA.revision) return old.promise;
-        return { tools: [{ name: "avatar_control", id: event.capabilities?.controls[0]?.id }], instructions: "new model" };
-      }
-      return original(event, signal);
-    };
+  it("does not give the speech provider a tool catalog when the avatar changes", async () => {
     const { client, provider } = await connect();
     await sendClient(client, { type: "avatar_capabilities", capabilities: avatarA });
     await sendClient(client, { type: "avatar_capabilities", capabilities: avatarB });
-    old.resolve({ tools: [{ name: "avatar_control", id: "happy" }], instructions: "old model" });
-    await settle();
-    const updates = provider.sent.filter((event: any) => event.type === "session.update");
-    expect(updates).toHaveLength(1);
-    expect(updates[0].session.tools).toEqual([{ name: "avatar_control", id: "smile" }]);
-    expect(updates[0].session.instructions).toBe("new model");
+    expect(provider.sent.filter((event: any) => event.type === "session.update")).toHaveLength(0);
+    expect(bridgeEvents.filter((event) => event.kind === "avatar_capabilities")).toHaveLength(0);
   });
-  it("drops old-model cues when an in-flight avatar tool resolves after model replacement", async () => {
-    const pending = deferred<any>();
-    const original = bridgeHandler;
-    bridgeHandler = async (event, signal) => {
-      if (event.kind === "avatar_capabilities") return { tools: [], instructions: "model changed" };
-      if (event.kind === "tool") return pending.promise;
-      return original(event, signal);
-    };
+  it("drops provider function calls instead of executing them as the companion", async () => {
     const { client, provider, emit } = await connect(ids.nonce, avatarA);
     await emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "user-input", text: "微笑一下" });
     await emit({ type: "response.function_call_arguments.done", response_id: "r1", items: [{ call_id: "a1", name: "avatar_control", arguments: "{}" }] });
-    expect(bridgeEvents.find((event) => event.kind === "tool")?.capabilities).toEqual(avatarA);
-    await sendClient(client, { type: "avatar_capabilities", capabilities: avatarB });
-    pending.resolve({ cue: { revision: avatarA.revision, kind: "expression", id: "happy" }, result: { ok: true } });
-    await settle();
+    expect(bridgeEvents.filter((event) => event.kind === "tool")).toHaveLength(0);
+    expect(bridgeEvents.filter((event) => event.kind === "user")).toHaveLength(0);
     expect(client.sent.filter((event: any) => event.type === "cue")).toHaveLength(0);
-    const output = provider.sent.find((event: any) => event.type === "conversation.item.create" && event.items?.some((item: any) => item.call_id === "a1"));
-    expect(JSON.parse(output.items[0].content[0].text)).toEqual({ ok: false, code: "avatar_changed" });
-  });
-  it("delivers a cue belonging to the active avatar", async () => {
-    const original = bridgeHandler;
-    const cue = { revision: avatarA.revision, kind: "expression", id: "happy", value: 0.8 };
-    bridgeHandler = async (event, signal) => event.kind === "tool"
-      ? { cue, result: { ok: true } } : original(event, signal);
-    const { client, emit } = await connect(ids.nonce, avatarA);
-    await emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "user-input", text: "笑一下" });
-    await emit({ type: "response.function_call_arguments.done", response_id: "r1", items: [{ call_id: "a1", name: "avatar_control", arguments: "{}" }] });
-    expect(client.sent.find((event: any) => event.type === "cue")?.cue).toEqual(cue);
-  });
-  it("clears provider avatar tools when no model is loaded", async () => {
-    const original = bridgeHandler;
-    bridgeHandler = async (event, signal) => event.kind === "avatar_capabilities"
-      ? { tools: [], instructions: "no avatar" } : original(event, signal);
-    const { client, provider } = await connect(ids.nonce, avatarA);
-    await sendClient(client, { type: "avatar_capabilities", capabilities: null });
-    const update = provider.sent.find((event: any) => event.type === "session.update");
-    expect(update.session.tools).toEqual([]);
-    expect(bridgeEvents.find((event) => event.kind === "avatar_capabilities")?.capabilities).toBeNull();
-  });
-  it("updates the catalog after initialization if the model changed while initialization was pending", async () => {
-    const pending = deferred<any>();
-    const original = bridgeHandler;
-    bridgeHandler = async (event, signal) => {
-      if (event.kind === "initialize") return pending.promise;
-      if (event.kind === "avatar_capabilities") return { tools: [{ name: "avatar_control", id: event.capabilities.controls[0].id }], instructions: "current" };
-      return original(event, signal);
-    };
-    const { WebSocket } = await import("ws");
-    const client = new WebSocket("test-client") as any;
-    harness.servers.at(-1).emit("connection", client, { headers: { origin } });
-    client.emit("message", Buffer.from(JSON.stringify({ type: "authenticate", ticket: ticket(), capabilities: avatarA })));
-    await settle();
-    await sendClient(client, { type: "avatar_capabilities", capabilities: avatarB });
-    pending.resolve({ messages: [], tools: [], instructions: "old", preferences: { value: { voice: "test" } } });
-    await settle();
-    const provider = harness.sockets.find((socket) => socket.url.startsWith("wss://"));
-    provider.emit("open");
-    provider.emit("message", Buffer.from(JSON.stringify({ type: "session.created" })));
-    await settle();
-    expect(provider.sent.find((event: any) => event.type === "session.update").session.tools)
-      .toEqual([{ name: "avatar_control", id: "smile" }]);
-  });
-  it("retries the current catalog when a turn changes during catalog lookup", async () => {
-    const pending = deferred<any>();
-    const original = bridgeHandler;
-    let requests = 0;
-    bridgeHandler = async (event, signal) => {
-      if (event.kind === "avatar_capabilities") {
-        requests++;
-        return requests === 1 ? pending.promise : { tools: [{ name: "current" }], instructions: "current" };
-      }
-      return original(event, signal);
-    };
-    const { client, provider, emit } = await connect();
-    await sendClient(client, { type: "avatar_capabilities", capabilities: avatarA });
-    await emit({ type: "conversation.item.input_audio_transcription.started", item_id: "turn-1" });
-    pending.resolve({ tools: [{ name: "stale" }], instructions: "stale" });
-    await settle();
-    const updates = provider.sent.filter((event: any) => event.type === "session.update");
-    expect(requests).toBe(2);
-    expect(updates).toHaveLength(1);
-    expect(updates[0].session.tools).toEqual([{ name: "current" }]);
-  });
-  it("renews at 40000 UTF-8 context bytes only after matching playback and durable checkpoint completion", async () => {
-    const pendingCheckpoint = deferred<any>();
-    const originalHandler = bridgeHandler;
-    bridgeHandler = (event, signal) => event.kind === "checkpoint"
-      ? pendingCheckpoint.promise
-      : originalHandler(event, signal);
-    const { client, provider, emit } = await connect();
-    const close = vi.spyOn(client, "close");
-    const initialBytes = provider.sent.reduce((total: number, event: any) => {
-      const context = event.type === "session.create" ? event.session
-        : event.type === "conversation.item.create" ? event.items : undefined;
-      return total + (context === undefined ? 0 : Buffer.byteLength(JSON.stringify(context), "utf8"));
-    }, 0);
-    const availableBytes = 39999 - initialBytes;
-    expect(availableBytes).toBeGreaterThan(0);
-    const almostFull = "记".repeat(Math.floor(availableBytes / 3)) + "a".repeat(availableBytes % 3);
-    expect(Buffer.byteLength(almostFull, "utf8") + initialBytes).toBe(39999);
-    expect(almostFull.length).toBeLessThan(40000);
-    await emit({ type: "response.output_text.delta", response_id: "almost-full", delta: almostFull });
-    await emit({ type: "response.output_audio.done", response_id: "almost-full" });
-    await sendClient(client, { type: "playback_done", epoch: 0 });
-    expect(bridgeEvents.filter((event) => event.kind === "checkpoint")).toHaveLength(0);
-    expect(close).not.toHaveBeenCalled();
-    await emit({ type: "response.output_text.delta", response_id: "full", delta: "a" });
-    await emit({ type: "response.output_audio.delta", response_id: "full", delta: "AQIDBA==" });
-    expect(bridgeEvents.filter((event) => event.kind === "checkpoint")).toHaveLength(0);
-    await emit({ type: "response.output_audio.done", response_id: "full" });
-    expect(close).not.toHaveBeenCalled();
-    await sendClient(client, { type: "playback_done", epoch: -1 });
-    expect(bridgeEvents.filter((event) => event.kind === "checkpoint")).toHaveLength(0);
-    await sendClient(client, { type: "playback_done", epoch: 0 });
-    await sendClient(client, { type: "playback_done", epoch: 0 });
-    expect(bridgeEvents.filter((event) => event.kind === "checkpoint")).toHaveLength(1);
-    expect(close).not.toHaveBeenCalled();
-    const checkpointIndex = bridgeEvents.findIndex((event) => event.kind === "checkpoint");
-    const savedReplyIndex = bridgeEvents.map((event) => event.kind === "assistant").lastIndexOf(true);
-    expect(savedReplyIndex).toBeGreaterThanOrEqual(0);
-    expect(savedReplyIndex).toBeLessThan(checkpointIndex);
-    pendingCheckpoint.resolve({});
-    await settle();
-    expect(close).toHaveBeenCalledWith(1012, "Renew bounded voice context");
-    expect(client.closed).toBe(true);
-  });
-
-  it("postpones a checkpoint-triggered renewal when a new ASR turn begins before it finishes", async () => {
-    const pendingCheckpoint = deferred<any>();
-    const originalHandler = bridgeHandler;
-    let checkpoints = 0;
-    bridgeHandler = (event, signal) => event.kind === "checkpoint"
-      ? ++checkpoints === 1 ? pendingCheckpoint.promise : Promise.resolve({})
-      : originalHandler(event, signal);
-    const { client, emit } = await connect();
-    const close = vi.spyOn(client, "close");
-    await emit({ type: "response.output_text.delta", response_id: "old", delta: "记".repeat(14000) });
-    await emit({ type: "response.output_audio.done", response_id: "old" });
-    await sendClient(client, { type: "playback_done", epoch: 0 });
-    expect(checkpoints).toBe(1);
-    await emit({ type: "conversation.item.input_audio_transcription.started", item_id: "next-input" });
-    pendingCheckpoint.resolve({});
-    await settle();
-    expect(close).not.toHaveBeenCalled();
-    await sendClient(client, { type: "playback_done", epoch: 1 });
-    expect(checkpoints).toBe(1);
-    await emit({
-      type: "conversation.item.input_audio_transcription.completed",
-      item_id: "next-input", text: "继续下一步。",
+    expect(provider.sent.some((event: any) => event.type === "conversation.item.create")).toBe(false);
+    expect(client.sent.find((event: any) => event.type === "user")).toMatchObject({
+      text: "微笑一下",
+      brain: "companion",
     });
-    await emit({ type: "response.output_text.delta", response_id: "new", delta: "接着拍三张照片。" });
-    await emit({ type: "response.output_audio.done", response_id: "new" });
-    await sendClient(client, { type: "playback_done", epoch: 0 });
-    expect(close).not.toHaveBeenCalled();
-    await sendClient(client, { type: "playback_done", epoch: 1 });
-    expect(checkpoints).toBe(2);
-    expect(close).toHaveBeenCalledOnce();
-    expect(close).toHaveBeenCalledWith(1012, "Renew bounded voice context");
+    expect(provider.sent.some((event: any) => event.type === "response.cancel")).toBe(true);
   });
-
-  it("renews with the existing archive window even when checkpoint generation fails", async () => {
-    const originalHandler = bridgeHandler;
-    bridgeHandler = (event, signal) => event.kind === "checkpoint"
-      ? Promise.reject(new Error("summary temporarily unavailable"))
-      : originalHandler(event, signal);
+  it("does not store, play, or renew an automatic speech-provider reply", async () => {
     const { client, emit } = await connect();
     const close = vi.spyOn(client, "close");
     await emit({ type: "response.output_text.delta", response_id: "full", delta: "记".repeat(14000) });
+    await emit({ type: "response.output_audio.delta", response_id: "full", delta: "AQIDBA==" });
     await emit({ type: "response.output_audio.done", response_id: "full" });
-    expect(close).not.toHaveBeenCalled();
     await sendClient(client, { type: "playback_done", epoch: 0 });
-    expect(bridgeEvents.filter((event) => event.kind === "checkpoint")).toHaveLength(1);
-    expect(close).toHaveBeenCalledWith(1012, "Renew bounded voice context");
-    expect(client.sent.filter((event: any) => event.type === "error")).toHaveLength(0);
+    expect(bridgeEvents.filter((event: any) => ["assistant", "checkpoint", "user"].includes(event.kind))).toHaveLength(0);
+    expect(client.sent.filter((event: any) => ["delta", "audio", "audio_done"].includes(event.type))).toHaveLength(0);
+    expect(close).not.toHaveBeenCalled();
+    expect(client.closed).toBe(false);
   });
 
-  it("waits for an in-flight tool before renewing at the next completed playback boundary", async () => {
-    const { client, emit } = await connect();
-    const pendingTool = deferred<any>();
-    const originalHandler = bridgeHandler;
-    bridgeHandler = (event, signal) => event.kind === "tool"
-      ? pendingTool.promise : originalHandler(event, signal);
-    const close = vi.spyOn(client, "close");
-    await emit({
-      type: "conversation.item.input_audio_transcription.completed",
-      item_id: "input", text: "记".repeat(14000),
-    });
-    await emit({
-      type: "response.function_call_arguments.done", response_id: "tool-reply",
-      items: [{ call_id: "active-tool", name: "read_goals", arguments: "{}" }],
-    });
-    expect(bridgeEvents.filter((event) => event.kind === "tool")).toHaveLength(1);
-    await sendClient(client, { type: "playback_done", epoch: 0 });
-    expect(close).not.toHaveBeenCalled();
-    expect(bridgeEvents.filter((event) => event.kind === "checkpoint")).toHaveLength(0);
-    pendingTool.resolve({ result: { ok: true } });
-    await settle();
-    await emit({ type: "response.output_text.delta", response_id: "tool-reply", delta: "目标已读取。" });
-    await emit({ type: "response.output_audio.done", response_id: "tool-reply" });
-    expect(close).not.toHaveBeenCalled();
-    await sendClient(client, { type: "playback_done", epoch: 0 });
-    expect(bridgeEvents.filter((event) => event.kind === "checkpoint")).toHaveLength(1);
-    expect(close).toHaveBeenCalledWith(1012, "Renew bounded voice context");
-  });
-
-  it("rehydrates a renewed session from summary and recent messages without executing late old-session tools", async () => {
-    const originalHandler = bridgeHandler;
-    let checkpointComplete = false;
+  it("opens every speech session for transcription and does not replay the dialogue into it", async () => {
+    const original = bridgeHandler;
     bridgeHandler = async (event, signal) => {
-      if (event.kind === "checkpoint") {
-        checkpointComplete = true;
-        return {};
-      }
-      const result = await originalHandler(event, signal);
-      return event.kind === "initialize" && checkpointComplete ? {
+      const result = await original(event, signal);
+      return event.kind === "initialize" ? {
         ...result,
         instructions: "已有摘要：用户正在学习摄影。",
         messages: [
@@ -444,28 +243,15 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
         ],
       } : result;
     };
-    const previous = await connect();
-    await previous.emit({
-      type: "conversation.item.input_audio_transcription.completed",
-      item_id: "old-input", text: "请继续摄影计划。",
-    });
-    await previous.emit({ type: "response.output_text.delta", response_id: "old-reply", delta: "记".repeat(14000) });
-    await previous.emit({ type: "response.output_audio.done", response_id: "old-reply" });
-    await sendClient(previous.client, { type: "playback_done", epoch: 0 });
-    expect(previous.client.closed).toBe(true);
-    const current = await connect("ac387dad-fc96-4b5f-bacd-235424b0d9d1");
-    expect(current.provider).not.toBe(previous.provider);
-    expect(current.provider.sent.find((event: any) => event.type === "session.create")?.session.instructions)
-      .toBe("已有摘要：用户正在学习摄影。");
-    const history = current.provider.sent.find((event: any) => event.type === "conversation.item.create");
-    expect(history.items.map((item: any) => item.content[0].text)).toEqual(["下一步做什么？", "拍摄三张照片。"]);
-    await previous.emit({ type: "response.output_audio.delta", response_id: "old-reply", delta: "AQIDBA==" });
-    await previous.emit({
-      type: "response.function_call_arguments.done", response_id: "old-reply",
+    const { provider, emit } = await connect();
+    expect(provider.sent.find((event: any) => event.type === "session.create")?.session.instructions)
+      .toBe("只转写用户语音。不要回答，不要调用工具。");
+    expect(provider.sent.some((event: any) => event.type === "conversation.item.create")).toBe(false);
+    await emit({
+      type: "response.function_call_arguments.done",
+      response_id: "old-reply",
       items: [{ call_id: "late-closed-tool", name: "read_goals", arguments: "{}" }],
     });
-    expect(current.client.sent.filter((event: any) => event.type === "audio")).toHaveLength(0);
-    expect(current.provider.sent.some((event: any) => event.type === "input_audio_buffer.append")).toBe(false);
     expect(bridgeEvents.filter((event) => event.kind === "tool")).toHaveLength(0);
   });
 
@@ -473,6 +259,10 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     const { client, provider } = await connect();
     const send = async (event: unknown) => {
       client.emit("message", Buffer.from(JSON.stringify(event)));
+      await settle();
+    };
+    const hear = async (event: unknown) => {
+      provider.emit("message", Buffer.from(JSON.stringify(event)));
       await settle();
     };
     await send({ type: "text_begin" });
@@ -497,7 +287,35 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     expect(speech[1].text).toBe("这是文字播报。");
     expect(
       provider.sent.some((e: any) => e.type === "conversation.item.create"),
-    ).toBe(true);
+    ).toBe(false);
+    await hear({
+      type: "response.output_audio.delta",
+      response_id: "before-start",
+      delta: "AQIDBA==",
+    });
+    expect(client.sent.filter((event: any) => event.type === "audio")).toHaveLength(0);
+    await hear({
+      type: "response.output_audio.started",
+      response_id: "script-1",
+    });
+    await hear({
+      type: "response.output_audio.delta",
+      response_id: "script-1",
+      delta: "BQYHCA==",
+    });
+    await hear({
+      type: "response.output_audio.delta",
+      response_id: "other",
+      delta: "AQIDBA==",
+    });
+    expect(client.sent.filter((event: any) => event.type === "audio")).toEqual([
+      { type: "audio", audio: "BQYHCA==", epoch: expect.any(Number) },
+    ]);
+    await hear({
+      type: "response.output_audio.done",
+      response_id: "script-1",
+    });
+    expect(client.sent.filter((event: any) => event.type === "audio_done")).toHaveLength(1);
     await send({ type: "text_begin" });
     await send({ type: "speak_append", text: "新一轮" });
     expect(
@@ -576,9 +394,7 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     });
     expect(
       client.sent.filter((event: any) => event.type === "audio"),
-    ).toEqual([
-      expect.objectContaining({ type: "audio", audio: "BQYHCA==" }),
-    ]);
+    ).toHaveLength(0);
   });
   it("starts a new listening epoch without cancelling the provider's automatic response", async () => {
     const { client, provider, emit } = await connect();
@@ -621,11 +437,14 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     expect(client.sent.filter((event: any) => event.type === "transcript")).toEqual([
       { type: "transcript", itemId: "real-input-item", text: "今天", epoch: 1 },
     ]);
-    expect(
-      bridgeEvents.filter((event) => event.kind === "user").map((event) => event.text),
-    ).toEqual(["今天是几号"]);
+    expect(bridgeEvents.filter((event) => event.kind === "user")).toHaveLength(0);
     expect(client.sent.filter((event: any) => event.type === "user")).toEqual([
-      expect.objectContaining({ itemId: "real-input-item", text: "今天是几号", epoch: 1 }),
+      expect.objectContaining({
+        itemId: "real-input-item",
+        text: "今天是几号",
+        epoch: 1,
+        brain: "companion",
+      }),
     ]);
   });
   it("does not clear an active reply when the completed input's transcription start is replayed", async () => {
@@ -658,14 +477,8 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     });
     await emit({ type: "response.output_audio.done", response_id: "active-reply" });
     expect(client.sent.filter((event: any) => event.type === "interrupted")).toHaveLength(interruptions);
-    expect(client.sent.filter((event: any) => event.type === "audio")).toEqual([
-      { type: "audio", audio: "AQIDBA==", epoch: 1 },
-    ]);
-    expect(
-      bridgeEvents.filter((event) => event.kind === "assistant"),
-    ).toEqual([
-      expect.objectContaining({ text: "今天是十月二十五日。", interrupted: false }),
-    ]);
+    expect(client.sent.filter((event: any) => event.type === "audio")).toHaveLength(0);
+    expect(bridgeEvents.filter((event) => event.kind === "assistant")).toHaveLength(0);
   });
   it("forwards ASR snapshots with their input item and epoch and ignores late snapshots after completion", async () => {
     const { client, emit } = await connect();
@@ -771,31 +584,21 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
       client.sent.slice(outputStart).filter((event: any) =>
         ["delta", "audio", "audio_done"].includes(event.type),
       ),
-    ).toEqual([
-      { type: "delta", text: "新的完整回答。", epoch: 1 },
-      { type: "audio", audio: "BQYHCA==", epoch: 1 },
-    ]);
+    ).toHaveLength(0);
     expect(
       provider.sent.filter((event: any) => event.type === "response.cancel"),
-    ).toHaveLength(0);
+    ).toHaveLength(2);
     expect(bridgeEvents.filter((event) => event.kind === "tool")).toHaveLength(0);
-    expect(
-      bridgeEvents.filter((event) =>
-        event.kind === "assistant" && event.text === "新的完整回答。",
-      ),
-    ).toHaveLength(0);
+    expect(client.sent.filter((event: any) => event.type === "user").map((event: any) => event.brain))
+      .toEqual(["companion", "companion"]);
     await emit({
       type: "response.output_audio.done",
       response_id: "next-response",
     });
     expect(
       client.sent.slice(outputStart).filter((event: any) => event.type === "audio_done"),
-    ).toEqual([{ type: "audio_done", epoch: 1 }]);
-    expect(
-      bridgeEvents.filter((event) =>
-        event.kind === "assistant" && event.text === "新的完整回答。",
-      ),
-    ).toEqual([expect.objectContaining({ interrupted: false })]);
+    ).toHaveLength(0);
+    expect(bridgeEvents.filter((event) => event.kind === "assistant")).toHaveLength(0);
   });
   it("closes a connection when authenticated session initialization fails", async () => {
     bridgeHandler = async () => {
@@ -827,18 +630,16 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     };
     await emit(call);
     await emit(call);
-    const events = bridgeEvents.filter((event) =>
-      ["user", "tool"].includes(event.kind),
-    );
-    expect(events.map((event) => event.kind)).toEqual(["user", "tool"]);
-    expect(events[1].messageId).toBe(events[0].id);
+    expect(
+      bridgeEvents.filter((event) => ["user", "tool"].includes(event.kind)),
+    ).toHaveLength(0);
     expect(
       provider.sent.some(
         (event: any) =>
           event.type === "conversation.item.create" &&
           event.items?.some((item: any) => item.call_id === "call-1"),
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
   it("persists and displays a replayed final transcript only once for the same input item", async () => {
     const { client, emit } = await connect();
@@ -851,12 +652,12 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     await emit(completed);
     await emit(completed);
     await emit({ ...completed, event_id: "asr-final-1-replayed" });
-    expect(
-      bridgeEvents.filter((event) => event.kind === "user"),
-    ).toHaveLength(1);
+    expect(bridgeEvents.filter((event) => event.kind === "user")).toHaveLength(0);
     expect(
       client.sent.filter((event: any) => event.type === "user"),
-    ).toHaveLength(1);
+    ).toEqual([
+      expect.objectContaining({ text: "我想先练习摄影。", brain: "companion" }),
+    ]);
   });
   it("retains the same spoken text when it belongs to a different input item", async () => {
     const { client, emit } = await connect();
@@ -872,9 +673,7 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
         text: "再说一遍。",
       });
     }
-    expect(
-      bridgeEvents.filter((event) => event.kind === "user"),
-    ).toHaveLength(2);
+    expect(bridgeEvents.filter((event) => event.kind === "user")).toHaveLength(0);
     expect(
       client.sent.filter((event: any) => event.type === "user"),
     ).toHaveLength(2);
@@ -887,9 +686,7 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
         event_id: eventId,
         text: "再说一遍。",
       });
-    expect(
-      bridgeEvents.filter((event) => event.kind === "user").map((event) => event.text),
-    ).toEqual(["再说一遍。", "再说一遍。"]);
+    expect(bridgeEvents.filter((event) => event.kind === "user")).toHaveLength(0);
     const displayed = client.sent.filter((event: any) => event.type === "user");
     expect(displayed).toHaveLength(2);
     expect(displayed[0].id).not.toBe(displayed[1].id);
@@ -968,13 +765,14 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
       type: "response.function_call_arguments.done",
       items: [{ call_id: "failed-tool", name: "read_goals", arguments: "{}" }],
     });
-    const result = provider.sent.find(
-      (event: any) =>
-        event.type === "conversation.item.create" &&
-        event.items?.some((item: any) => item.call_id === "failed-tool"),
-    );
-    expect(result).toBeDefined();
-    expect(JSON.stringify(result)).toContain("false");
+    expect(
+      provider.sent.some(
+        (event: any) =>
+          event.type === "conversation.item.create" &&
+          event.items?.some((item: any) => item.call_id === "failed-tool"),
+      ),
+    ).toBe(false);
+    expect(bridgeEvents.filter((event) => event.kind === "tool")).toHaveLength(0);
   });
   it("aborts a slow old tool on interruption so the next user turn can be persisted promptly", async () => {
     const { client, emit } = await connect();
@@ -994,8 +792,7 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
       type: "response.function_call_arguments.done",
       items: [{ call_id: "slow-tool", name: "read_goals", arguments: "{}" }],
     });
-    expect(toolSignal).toBeDefined();
-    expect(toolSignal!.aborted).toBe(false);
+    expect(toolSignal).toBeUndefined();
     client.emit(
       "message",
       Buffer.from(JSON.stringify({ type: "interrupt", requestId: "new-turn" })),
@@ -1005,12 +802,9 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
       type: "conversation.item.input_audio_transcription.completed",
       text: "改为记录今天的进展",
     });
-    expect(toolSignal!.aborted).toBe(true);
-    expect(
-      bridgeEvents
-        .filter((event) => event.kind === "user")
-        .map((event) => event.text),
-    ).toEqual(["先检查目标", "改为记录今天的进展"]);
+    expect(bridgeEvents.filter((event) => event.kind === "user")).toHaveLength(0);
+    expect(client.sent.filter((event: any) => event.type === "user").map((event: any) => event.text))
+      .toEqual(["先检查目标", "改为记录今天的进展"]);
     expect(client.sent).toContainEqual(
       expect.objectContaining({ type: "interrupted", requestId: "new-turn" }),
     );
@@ -1033,10 +827,11 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
       type: "response.function_call_arguments.done",
       items: [{ call_id: "closing-tool", name: "read_goals", arguments: "{}" }],
     });
-    expect(toolSignal!.aborted).toBe(false);
+    expect(toolSignal).toBeUndefined();
+    expect(bridgeEvents.filter((event) => event.kind === "tool")).toHaveLength(0);
     client.close();
     await settle();
-    expect(toolSignal!.aborted).toBe(true);
+    expect(client.closed).toBe(true);
   });
   it("ignores an old response audio-done event when the next response has already started", async () => {
     const { client, emit } = await connect();
@@ -1059,11 +854,7 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
       ),
     ).toHaveLength(0);
     await emit({ type: "response.output_audio.done", response_id: "new" });
-    expect(
-      bridgeEvents.filter(
-        (event) => event.kind === "assistant" && event.text === "新回复",
-      ),
-    ).toHaveLength(1);
+    expect(bridgeEvents.filter((event) => event.kind === "assistant")).toHaveLength(0);
   });
   it("preserves a fully played assistant message when the user starts the next normal turn", async () => {
     const { client, emit } = await connect();
@@ -1082,8 +873,6 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
     expect(
       bridgeEvents.filter((event) => event.kind === "interrupted"),
     ).toHaveLength(0);
-    expect(
-      bridgeEvents.find((event) => event.kind === "assistant")?.interrupted,
-    ).toBe(false);
+    expect(bridgeEvents.find((event) => event.kind === "assistant")).toBeUndefined();
   });
 });

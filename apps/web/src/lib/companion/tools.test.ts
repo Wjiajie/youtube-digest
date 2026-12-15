@@ -178,7 +178,7 @@ describe("companion tools propose changes and use trusted workspace versions", (
     expect(ctx.schedule).not.toHaveBeenCalled();
     expect(f.propose).not.toHaveBeenCalled();
   });
-  it("restricts avatar commands to the semantic capability list", async () => {
+  it("rejects legacy avatar_cue calls as unknown tools", async () => {
     expect(
       (
         await executeTool(
@@ -187,18 +187,8 @@ describe("companion tools propose changes and use trusted workspace versions", (
           { kind: "motion", id: "wave" },
           "call",
         )
-      ).queued,
-    ).toBe(true);
-    expect(ctx.cue).toHaveBeenCalledWith({ kind: "motion", id: "wave" });
-    expect(
-      (
-        await executeTool(
-          ctx,
-          "avatar_cue",
-          { kind: "motion", id: "external-url" },
-          "call",
-        )
-      ).ok,
-    ).toBe(false);
+      ),
+    ).toEqual({ ok: false, code: "unknown_tool" });
+    expect(ctx.cue).not.toHaveBeenCalled();
   });
 });

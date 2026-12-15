@@ -1,6 +1,6 @@
 # Shayna 管家首页：本地 MVP 接入
 
-本次实现将正式首页替换为全屏 Shayna 与底部输入框。文字通过现有 DeepSeek 适配器，语音通过独立 Node 网关连接火山 Seeduplex；二者共享会话、目标工具和确认流程。按用户最新要求，当前联调使用本机 PostgreSQL 存储与后端，暂缓 Supabase 和 Vercel 验收。
+本次实现将正式首页替换为全屏 Shayna 与底部输入框。文字和语音回答都走现有 DeepSeek 适配器。火山 Seeduplex 只转写麦克风并朗读 DeepSeek 的文字；工具、记忆和确认不交给语音模型。按用户最新要求，当前联调使用本机 PostgreSQL 存储与后端，暂缓 Supabase 和 Vercel 验收。
 
 ## 启动与配置
 
@@ -94,7 +94,7 @@ npm run build:web
 
 项目总门禁 `check:m1` 的既有 `resource-maintenance-health.test.mjs` 在 Windows 将 `URL.pathname` 当作文件路径，子进程得到 `/C:/...` 并失败；单独检查 `prepare-vercel-output.test.mjs` 时，其实现仅匹配带 `/` 的目录项，Windows 递归读取返回 `\`，因此未找到临时函数配置。本次没有修改无关维护脚本；总门禁不得标注为全部通过。
 
-**真实供应商验证：** DeepSeek 已实际用于文字、工具调用及规划生成。火山已实测真实会话、指定中文播报、问答上下文注入；本轮进一步通过真实网关调用 `read_goals` 读取本地已确认目标，并通过明确语音确认写入进度，收到 1,772,482 字节回复音频。测试输入是在内存中合成、重采样的中文语音，不是真实麦克风／声学回声消除验收。探针不保存输入录音或合成音频，仅保存事件类型、转写和计数。
+**真实供应商验证：** DeepSeek 已实际用于文字、工具调用及规划生成。火山已实测真实会话、指定中文播报、问答上下文注入；本轮进一步通过真实网关调用 `read_goals` 读取本地已确认目标，并通过明确语音确认写入进度，收到 1,772,482 字节回复音频。测试输入是在内存中合成、重采样的中文语音，不是真实麦克风／声学回声消除验收。探针不保存输入录音或合成音频，仅保存事件类型、转写和计数。上述“火山自己回答并调用工具”的路径已经停用：当前火山只转写和朗读，回答统一来自 DeepSeek。
 
 接入时发现网页示例与官方 Python demo 的细节差异：会话使用明确 UUID，播报事件携带同轮 `speech_id`；主动播报采用已实测成功的 `speech_text_buffer.append/commit`。未将只收到 `session.created` 的超时探针误记为语音通过。
 
@@ -108,5 +108,5 @@ Shayna 继续按私有本地资源使用。账号鉴权不等于角色资产公�
 
 ## 协议与动画来源
 
-- [火山 Seeduplex 新版协议](https://docs.volcengine.com/docs/DoubaoVoice/endtoend-realtime-voice-full-duplex-version?lang=zh)：本次按 JSON 事件、函数调用、指定文本播报及完整问答上下文注入实现，模型 `1.2.6.1`；已完成真实协议连接验证，设备体验仍待验收。
+- [火山 Seeduplex 新版协议](https://docs.volcengine.com/docs/DoubaoVoice/endtoend-realtime-voice-full-duplex-version?lang=zh)：会话仍使用模型 `1.2.6.1` 的 JSON 事件和 `speech_text_buffer` 指定文本播报。语音模型不再接收问答上下文、回答指令或工具；最终转写交给 DeepSeek，再朗读它的文字。
 - [ChatVRM 待机动画](https://github.com/pixiv/ChatVRM/blob/b542aa00e19dccf9fc48ba340cf7eee011d2329a/public/idle_loop.vrma)：固定提交与哈希，MIT 许可和来源随文件保留在 `apps/web/src/lib/companion/animations`。

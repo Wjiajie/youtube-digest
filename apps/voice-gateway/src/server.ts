@@ -4,9 +4,7 @@ import {
   openTicket,
   bridgeSignature,
 } from "../../web/src/lib/companion/ticket.ts";
-import { recentContext } from "../../web/src/lib/companion/history.ts";
 import { contextBytes } from "../../web/src/lib/companion/context-budget.ts";
-import { normalizeAvatarCapabilities } from "../../web/src/lib/companion/avatar-capabilities.ts";
 
 const secret = process.env.COMPANION_GATEWAY_SECRET ?? "",
   apiKey = process.env.VOLC_SPEECH_API_KEY;
@@ -39,7 +37,6 @@ wss.on("connection", (downstream, req) => {
     ticket = "",
     closing = false,
     epoch = 0,
-    messageId = "",
     responseId = "",
     assistant = "",
     assistantId = "",
@@ -54,13 +51,13 @@ wss.on("connection", (downstream, req) => {
   let bridgeQueue = Promise.resolve(),
     ready = false;
   let confirmationPending = false;
-  let pendingActionId: string | null = null;
-  let capabilities: ReturnType<typeof normalizeAvatarCapabilities> = null;
-  let capabilityVersion = 0;
-  let initializedCapabilityVersion = 0;
+  // The speech provider only transcribes and reads text. Its own replies,
+  // tool calls and audio stay dropped until the companion script's playback
+  // has started.
+  let scripted = false;
+  let awaitingScript = false;
   const blocked = new Set<string>(),
     completedInputs = new Set<string>(),
-    calls = new Map<string, Promise<any>>(),
     timers = new Set<ReturnType<typeof setTimeout>>();
   const toolRequests = new Set<AbortController>();
   const pendingAudio: Array<Record<string, unknown>> = [];
@@ -119,32 +116,6 @@ wss.on("connection", (downstream, req) => {
       throw new Error(result.code ?? "bridge_unavailable");
     return result;
   };
-  function syncCapabilities() {
-    if (!ready || closing) return;
-    const version = capabilityVersion;
-    const syncEpoch = epoch;
-    const snapshot = capabilities;
-    void bridge({ kind: "avatar_capabilities", capabilities: snapshot })
-      .then((result) => {
-        if (closing || version !== capabilityVersion) return;
-        // A turn transition invalidates in-flight work; retry the current
-        // catalog so it is not lost when a user starts speaking meanwhile.
-        if (syncEpoch !== epoch) {
-          syncCapabilities();
-          return;
-        }
-        if (!Array.isArray(result.tools) || typeof result.instructions !== "string")
-          throw new Error("invalid_avatar_capabilities");
-        provider({ type: "session.update", session: {
-          tools: result.tools,
-          instructions: result.instructions,
-        } });
-      })
-      .catch(() => {
-        if (!closing && version === capabilityVersion)
-          send({ type: "error", code: "storage_or_tool_unavailable" });
-      });
-  }
   function enqueue(work: () => Promise<void>) {
     bridgeQueue = bridgeQueue
       .then(work)
@@ -184,13 +155,16 @@ wss.on("connection", (downstream, req) => {
   }
   function interrupt(requestId?: string, cancelProvider = true) {
     confirmationPending = false;
+    scripted = false;
+    awaitingScript = false;
     for (const request of toolRequests) request.abort();
     toolRequests.clear();
     if (responseId) blocked.add(responseId);
     responseId = "";
     epoch++;
-    // Native ASR already owns turn detection. Cancelling again when its first
-    // word arrives can race with and cancel the new automatic response.
+    // A partial transcript only stops local playback. Cancelling the provider
+    // here can cut off a scripted reply; the final transcript cancels any
+    // automatic answer before the companion model speaks.
     if (cancelProvider)
       provider({ type: "response.cancel", event_id: crypto.randomUUID() });
     finishAssistant(true);
@@ -253,41 +227,27 @@ wss.on("connection", (downstream, req) => {
         used.set(claim.nonce, claim.expiresAt);
         ticket = event.ticket;
         authenticated = true;
-        capabilities = normalizeAvatarCapabilities(event.capabilities);
-        initializedCapabilityVersion = capabilityVersion;
         later(() => {
           if (!ready) {
             send({ type: "error", code: "voice_connection_failed" });
             downstream.close(1011, "Session initialization timed out");
           }
         }, 15000);
-        const init = await bridge({ kind: "initialize", capabilities });
+        const init = await bridge({ kind: "initialize" });
         if (closing) return;
         upstream = new WebSocket(
           "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
           { headers: { "X-Api-Key": apiKey }, maxPayload: 4 * 1024 * 1024 },
         );
         upstream.on("open", () => {
-          const history = recentContext(init.messages, 10000);
-          const pairs: Array<{ role: string; text: string }> = [];
-          for (let i = 0; i < history.length - 1; i++)
-            if (
-              history[i].role === "user" &&
-              history[i + 1].role === "assistant"
-            ) {
-              pairs.push(
-                { role: "user", text: history[i].content },
-                { role: "assistant", text: history[++i].content },
-              );
-            }
           provider({
             type: "session.create",
             event_id: crypto.randomUUID(),
             session: {
               id: crypto.randomUUID(),
               model: "1.2.6.1",
-              instructions: init.instructions,
-              tools: init.tools,
+              instructions: "只转写用户语音。不要回答，不要调用工具。",
+              tools: [],
               audio: {
                 input: { format: { type: "pcm", rate: 16000 } },
                 output: {
@@ -299,16 +259,6 @@ wss.on("connection", (downstream, req) => {
               },
             },
           });
-          if (pairs.length)
-            provider({
-              type: "conversation.item.create",
-              items: pairs.slice(-20).map((p) => ({
-                id: crypto.randomUUID(),
-                type: "message",
-                role: p.role,
-                content: [{ type: "input_text", text: p.text.slice(0, 3000) }],
-              })),
-            });
         });
         upstream.on("message", (data) => {
           if (closing) return;
@@ -325,8 +275,6 @@ wss.on("connection", (downstream, req) => {
               e.type !== "response.done" && blocked.has(e.response_id)) return;
             if (e.type === "session.created") {
               ready = true;
-              if (initializedCapabilityVersion !== capabilityVersion)
-                syncCapabilities();
               for (const audio of pendingAudio) provider(audio);
               pendingAudio.length = 0;
               send({ type: "ready", epoch });
@@ -343,7 +291,6 @@ wss.on("connection", (downstream, req) => {
               inputOpen = true;
               inputFinished = false;
               interrupt(undefined, false);
-              messageId = "";
               send({ type: "listening", itemId: inputItemId || undefined, epoch });
             }
             if (e.type === "conversation.item.input_audio_transcription.delta") {
@@ -372,166 +319,54 @@ wss.on("connection", (downstream, req) => {
                 (itemId && inputOpen && inputItemId && itemId !== inputItemId)) return;
               const text = transcript() || inputTranscript;
               if (!text.trim()) return;
-              accountContext(text);
               completedInputs.add(key);
               if (completedInputs.size > 512)
                 completedInputs.delete(completedInputs.values().next().value!);
               inputItemId = key;
               inputOpen = false;
               inputFinished = true;
-              const confirm =
-                /^(确认|确认保存|确认采纳|确认完成|保存|采纳)[。！!\s]*$/.test(
-                  text.trim(),
-                );
-              if (confirm) {
-                interrupt();
-                confirmationPending = true;
-              }
-              const confirmationEpoch = epoch;
-              messageId = crypto.randomUUID();
-              const id = messageId;
-              const actionId = pendingActionId;
-              enqueue(async () => {
-                try {
-                  const result = await bridge({
-                    kind: "user",
-                    id,
-                    text,
-                    actionId,
-                  });
-                  if (confirm && confirmationEpoch === epoch) {
-                    provider({
-                      type: "speech_text_buffer.commit",
-                      speech_id: crypto.randomUUID(),
-                      text: result.confirmed
-                        ? (result.message ?? "已保存。我们可以继续下一步。")
-                        : "当前没有待确认的内容。",
-                    });
-                  }
-                  send({ type: "refresh" });
-                } catch {
-                  if (confirm && confirmationEpoch === epoch)
-                    provider({
-                      type: "speech_text_buffer.commit",
-                      speech_id: crypto.randomUUID(),
-                      text: "还没有保存成功，请检查确认卡后重试。",
-                    });
-                  else if (!confirm) throw new Error("storage_unavailable");
-                } finally {
-                  if (confirmationEpoch === epoch) confirmationPending = false;
-                }
+              // The speech model must not answer this turn. The browser asks
+              // the companion model, then reads that text back through TTS.
+              scripted = false;
+              awaitingScript = false;
+              if (responseId) blocked.add(responseId);
+              responseId = "";
+              provider({ type: "response.cancel", event_id: crypto.randomUUID() });
+              const id = crypto.randomUUID();
+              send({
+                type: "user",
+                id,
+                itemId: inputItemId,
+                text,
+                epoch,
+                brain: "companion",
               });
-              send({ type: "user", id, itemId: inputItemId, text, epoch });
             }
-            if (e.type === "response.output_audio.started" &&
-              !confirmationPending) {
-              if (e.response_id) responseId = e.response_id;
+            if (
+              e.type === "response.output_audio.started" &&
+              awaitingScript &&
+              e.response_id &&
+              !blocked.has(e.response_id)
+            ) {
+              awaitingScript = false;
+              scripted = true;
+              responseId = e.response_id;
               send({ type: "responding", epoch });
             }
             if (
-              e.type === "response.output_text.delta" &&
-              !textMode &&
-              !confirmationPending &&
-              !blocked.has(e.response_id)
-            ) {
-              if (e.response_id) responseId = e.response_id;
-              if (!assistantId) assistantId = crypto.randomUUID();
-              const text = e.delta ?? e.text ?? "";
-              accountContext(text);
-              assistant += text;
-              send({ type: "delta", text, epoch });
-            }
-            if (
               e.type === "response.output_audio.delta" &&
-              !confirmationPending &&
+              scripted &&
+              e.response_id === responseId &&
               !blocked.has(e.response_id)
-            ) {
-              if (e.response_id) responseId = e.response_id;
+            )
               send({ type: "audio", audio: e.delta, epoch });
-            }
-            if (e.type === "response.function_call_arguments.done") {
-              if (textMode) return;
-              if (e.response_id) responseId = e.response_id;
-              const callEpoch = epoch,
-                userMessageId = messageId,
-                callCapabilities = capabilities,
-                callCapabilityVersion = capabilityVersion;
-              enqueue(async () => {
-                if (!userMessageId) return;
-                if (closing || callEpoch !== epoch || confirmationPending) return;
-                const results = await Promise.all(
-                  (e.items ?? []).slice(0, 8).map(async (item: any) => {
-                    let output: unknown;
-                    try {
-                      if (
-                        typeof item.call_id !== "string" ||
-                        typeof item.name !== "string" ||
-                        typeof item.arguments !== "string" ||
-                        item.arguments.length > 32000
-                      )
-                        throw new Error("invalid_tool_call");
-                      if (item.name === "avatar_control" && callCapabilityVersion !== capabilityVersion)
-                        throw new Error("avatar_changed");
-                      let job = calls.get(item.call_id);
-                      if (!job) {
-                        const request = new AbortController();
-                        toolRequests.add(request);
-                        const started = performance.now();
-                        job = bridge(
-                          {
-                            kind: "tool",
-                            messageId: userMessageId,
-                            name: item.name,
-                            arguments: JSON.parse(item.arguments),
-                            callId: `voice:${item.call_id}`,
-                            capabilities: callCapabilities,
-                          },
-                          request.signal,
-                        ).finally(() => {
-                          toolRequests.delete(request);
-                          send({
-                            type: "tool_metric",
-                            ms: performance.now() - started,
-                            epoch: callEpoch,
-                          });
-                        });
-                        calls.set(item.call_id, job);
-                      }
-                      const result = await job;
-                      const avatarChanged = callCapabilityVersion !== capabilityVersion;
-                      if (result.cue && callEpoch === epoch && !avatarChanged)
-                        send({ type: "cue", cue: result.cue, epoch });
-                      output = avatarChanged && item.name === "avatar_control"
-                        ? { ok: false, code: "avatar_changed" }
-                        : result.result;
-                    } catch (error) {
-                      output = { ok: false, code: error instanceof Error && error.message === "avatar_changed"
-                        ? "avatar_changed" : "tool_unavailable" };
-                    }
-                    return {
-                      call_id: item.call_id,
-                      role: "tool",
-                      content: [
-                        { type: "input_text", text: JSON.stringify(output) },
-                      ],
-                    };
-                  }),
-                );
-                // Even a cancelled response must resolve its tool IDs; it must not start new work.
-                if (callEpoch === epoch)
-                  provider({
-                    type: "conversation.item.create",
-                    items: results,
-                  });
-                send({ type: "refresh" });
-              });
-            }
             if (
               e.type === "response.output_audio.done" &&
-              !blocked.has(e.response_id) &&
-              (!e.response_id || !responseId || e.response_id === responseId)
+              scripted &&
+              e.response_id === responseId &&
+              !blocked.has(e.response_id)
             ) {
-              finishAssistant();
+              scripted = false;
               send({ type: "audio_done", epoch });
             }
             if (e.type === "response.done")
@@ -567,25 +402,12 @@ wss.on("connection", (downstream, req) => {
         );
         return;
       }
-      if (event.type === "avatar_capabilities") {
-        const next = normalizeAvatarCapabilities(event.capabilities);
-        if (JSON.stringify(next) !== JSON.stringify(capabilities)) {
-          capabilities = next;
-          capabilityVersion++;
-          syncCapabilities();
-        }
-      } else if (event.type === "audio" && !textMode) {
+      if (event.type === "audio" && !textMode) {
         if (typeof event.audio !== "string" || event.audio.length > 1800)
           throw new Error("invalid_audio");
         const chunk = { type: "input_audio_buffer.append", audio: event.audio };
         if (ready) provider(chunk);
         else if (pendingAudio.length < 100) pendingAudio.push(chunk);
-      } else if (event.type === "pending_action") {
-        pendingActionId =
-          typeof event.id === "string" &&
-          /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(event.id)
-            ? event.id
-            : null;
       } else if (event.type === "interrupt")
         interrupt(
           typeof event.requestId === "string"
@@ -615,35 +437,16 @@ wss.on("connection", (downstream, req) => {
           text: event.text,
         });
       else if (event.type === "text_end" && textMode) {
+        // Playback belongs only to the response that starts after this commit.
+        // The companion model already stored the turn, so the speech session
+        // does not receive another copy of the dialogue.
+        awaitingScript = true;
+        scripted = false;
         provider({
           type: "speech_text_buffer.commit",
           speech_id: speechId,
           text: "",
         });
-        if (
-          typeof event.user === "string" &&
-          typeof event.assistant === "string" &&
-          event.user.length <= 8000 &&
-          event.assistant.length <= 16000 &&
-          event.assistant.trim()
-        )
-          provider({
-            type: "conversation.item.create",
-            items: [
-              {
-                id: crypto.randomUUID(),
-                type: "message",
-                role: "user",
-                content: [{ type: "input_text", text: event.user }],
-              },
-              {
-                id: crypto.randomUUID(),
-                type: "message",
-                role: "assistant",
-                content: [{ type: "input_text", text: event.assistant }],
-              },
-            ],
-          });
         textMode = false;
       } else if (event.type === "stop") {
         close();

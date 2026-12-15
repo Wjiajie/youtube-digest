@@ -5,7 +5,7 @@
 ## 现有对话链路
 
 - 文字：浏览器 `CompanionRuntime` → `/api/companion` → Vercel AI SDK `7.0.97` 的 `streamText`／工具循环 → `@ai-sdk/deepseek` 的 `deepseek-flash`。最多五个工具步骤，正式保存仍需用户确认和数据库回执。
-- 语音：浏览器 AudioWorklet／Web Audio → 本机 Node WebSocket 网关 → 火山 Seeduplex `1.2.6.1`。这是火山原生实时会话，不经过文字 Agent SDK；工具通过签名桥接复用同一业务服务。
+- 语音：浏览器 AudioWorklet／Web Audio → 本机 Node WebSocket 网关 → 火山 Seeduplex `1.2.6.1`，只负责转写和朗读。听完一句后，网关取消火山的自动回答，浏览器走同一条 `/api/companion` DeepSeek 链路，再把这段文字交回 `speech_text_buffer` 朗读。字幕、工具、记忆和确认都来自这一次回答。
 - 规划：独立的规划运行器使用 AI SDK `ToolLoopAgent`，不是首页每一次闲聊都创建规划 Agent。
 
 此前 `recentContext` 只取最近二十条非中断消息和有限字符，没有摘要或长期记忆。全文虽已保存，早期内容会退出模型上下文。

@@ -20,7 +20,6 @@ import {
   type CompanionContext,
 } from "./store";
 import {
-  avatarCueSchema,
   toolInputs,
   type ToolName,
   type AvatarCue,
@@ -52,10 +51,6 @@ export async function executeTool(
       })),
     };
   const args = parsed.data as any;
-  if (name === "avatar_cue") {
-    ctx.cue(avatarCueSchema.parse(args));
-    return { ok: true, queued: true };
-  }
   if (name === "read_goals") {
     const [workspace, briefs] = await Promise.all([
       readNodeStatusWorkspace(ctx.client, ctx.actor),

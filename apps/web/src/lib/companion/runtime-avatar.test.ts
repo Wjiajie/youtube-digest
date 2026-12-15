@@ -110,4 +110,34 @@ describe("runtime model capability and turn isolation", () => {
     sockets[0].event({ type: "cue", epoch: 1, cue: { revision: second.revision, kind: "expression", id: "curious", value: 0.5 } });
     expect(cue).toHaveBeenCalledTimes(2);
   });
+
+  it("shows relaxed idle immediately, then replaces it with the model choice", async () => {
+    const caps = {
+      revision: first.revision,
+      modelId: "perform-vrm",
+      controls: [
+        { kind: "expression" as const, id: "relaxed", label: "放松" },
+        { kind: "expression" as const, id: "happy", label: "开心" },
+        { kind: "motion" as const, id: "idle", label: "待机" },
+        { kind: "motion" as const, id: "wave", label: "挥手" },
+      ],
+    };
+    const chosen = { revision: caps.revision, kind: "expression", id: "happy", value: 0.45, duration: 4 };
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      requests.push(body);
+      if (body.operation === "text") return new Response(
+        `data: ${JSON.stringify({ type: "cue", cue: chosen })}\n\ndata: {"type":"delta","text":"好。"}\n\ndata: {"type":"done","messages":[],"actions":[]}\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+      return Response.json({ messages: [], actions: [], preferences: { value: defaultPreferences }, conversationId: "fixture", textConfigured: true, voiceConfigured: true });
+    }));
+    const { value, cue } = runtime();
+    value.setAvatarCapabilities(caps);
+    await value.sendText("我完成了");
+    const expressions = cue.mock.calls.filter((call) => call[0].kind === "expression");
+    expect(expressions[0][0]).toMatchObject({ id: "relaxed", value: 0.45 });
+    expect(expressions.at(-1)?.[0]).toMatchObject({ id: "happy", value: 0.45 });
+    expect(cue).toHaveBeenCalledWith(expect.objectContaining({ kind: "motion", id: "idle" }), expressions[0][1]);
+  });
 });

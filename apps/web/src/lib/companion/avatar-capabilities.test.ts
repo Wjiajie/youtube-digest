@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeAvatarCapabilities, avatarControlSchema, avatarProviderTools } from "./avatar-capabilities";
+import { normalizeAvatarCapabilities, avatarControlSchema, avatarProviderTools, performProviderTool, resolvePerformance } from "./avatar-capabilities";
 
 const a = "ac387dad-fc96-4b5f-bacd-235424b0d9d0";
 const b = "e7e86486-c39f-48ff-ac5e-bb43d58cf5e0";
@@ -24,20 +24,26 @@ const other = {
 };
 
 describe("avatar capability snapshots and dynamic tool contracts", () => {
-  it("advertises only controls present on the current model", () => {
+  it("advertises appearance controls separately from the fixed performance vocabulary", () => {
     const first = normalizeAvatarCapabilities(shayna)!;
     const next = normalizeAvatarCapabilities(other)!;
     expect(first).toBeTruthy();
     expect(next).toBeTruthy();
-    expect(JSON.stringify(avatarProviderTools(first))).toContain("happy");
-    expect(JSON.stringify(avatarProviderTools(next))).toContain("curious");
-    expect(JSON.stringify(avatarProviderTools(next))).not.toContain("hat");
-    expect(JSON.stringify(avatarProviderTools(next))).not.toContain("wave");
+    expect(JSON.stringify(avatarProviderTools(first))).toContain("hat");
+    expect(JSON.stringify(avatarProviderTools(first))).not.toContain("happy");
+    expect(avatarProviderTools(next)).toEqual([]);
+    expect(JSON.stringify(performProviderTool(first))).toContain("happy");
+    expect(JSON.stringify(performProviderTool(first))).toContain("wave");
+    expect(JSON.stringify(performProviderTool(next))).not.toContain("curious");
+    expect(JSON.stringify(performProviderTool(next))).not.toContain(b);
   });
 
   it("does not offer an avatar tool when the model reports no supported controls", () => {
     const snapshot = normalizeAvatarCapabilities({ ...other, controls: [] });
-    if (snapshot) expect(JSON.stringify(avatarProviderTools(snapshot))).not.toContain("avatar_control");
+    if (snapshot) {
+      expect(avatarProviderTools(snapshot)).toEqual([]);
+      expect(performProviderTool(snapshot)).toEqual([]);
+    }
   });
 
   it("publishes a provider-compatible object-root tool tied to the current revision", () => {
@@ -45,6 +51,10 @@ describe("avatar capability snapshots and dynamic tool contracts", () => {
     expect(serialized).toContain("avatar_control");
     expect(serialized).toContain('"type":"object"');
     expect(serialized).toContain(a);
+    const performance = JSON.stringify(performProviderTool(normalizeAvatarCapabilities(shayna)!));
+    expect(performance).toContain("perform");
+    expect(performance).toContain('"type":"object"');
+    expect(performance).not.toContain(a);
   });
 
   it.each([
@@ -103,6 +113,54 @@ describe("avatar capability snapshots and dynamic tool contracts", () => {
       const label = snapshot.controls[0]?.label ?? "";
       expect(label).not.toMatch(/[\u0000-\u001f\u007f]/);
     }
+  });
+
+  it("maps a performance choice onto the loaded model and fills the server revision", () => {
+    const snapshot = normalizeAvatarCapabilities(shayna)!;
+    expect(resolvePerformance(snapshot, { expression: "happy", motion: "wave" })).toEqual({
+      matched: true,
+      cues: [
+        { revision: a, kind: "expression", id: "happy", value: 0.45, duration: 4 },
+        { revision: a, kind: "motion", id: "wave" },
+      ],
+    });
+  });
+
+  it("uses relaxed idle when the choice is missing, and substitutes neutral or idle when the choice is unavailable", () => {
+    const conversational = normalizeAvatarCapabilities({
+      ...shayna,
+      controls: [
+        ...shayna.controls,
+        { kind: "expression", id: "relaxed", label: "放松" },
+        { kind: "expression", id: "neutral", label: "中性" },
+        { kind: "motion", id: "idle", label: "待机" },
+      ],
+    })!;
+    expect(resolvePerformance(conversational, null).cues).toEqual([
+      { revision: a, kind: "expression", id: "relaxed", value: 0.45, duration: 4 },
+      { revision: a, kind: "motion", id: "idle" },
+    ]);
+    const limited = normalizeAvatarCapabilities({
+      ...shayna,
+      controls: [
+        { kind: "expression", id: "neutral", label: "中性" },
+        { kind: "motion", id: "idle", label: "待机" },
+      ],
+    })!;
+    expect(resolvePerformance(limited, { expression: "happy", motion: "wave" }).cues).toEqual([
+      { revision: a, kind: "expression", id: "neutral", value: 0, duration: 4 },
+      { revision: a, kind: "motion", id: "idle" },
+    ]);
+    expect(resolvePerformance(limited, null).cues.map((cue) => [cue.kind, cue.id])).toEqual([
+      ["expression", "neutral"],
+      ["motion", "idle"],
+    ]);
+  });
+
+  it("does not invent a performance the current model cannot play", () => {
+    const snapshot = normalizeAvatarCapabilities({ ...other, controls: [{ kind: "clothing", id: "hat", label: "帽子" }] });
+    expect(resolvePerformance(snapshot, { expression: "happy", motion: "wave" })).toEqual({ matched: false, cues: [] });
+    expect(performProviderTool(snapshot)).toEqual([]);
   });
 
   it("does not publish ambiguous duplicates within a control category", () => {

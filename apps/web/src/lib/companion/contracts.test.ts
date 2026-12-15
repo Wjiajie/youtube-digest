@@ -6,19 +6,9 @@ import {
 } from "./contracts";
 import { z } from "zod";
 describe("companion command boundaries", () => {
-  it("publishes object-root provider tool schemas and still rejects mismatched avatar channels", () => {
+  it("publishes object-root provider tool schemas", () => {
     for (const schema of Object.values(toolInputs))
       expect(z.toJSONSchema(schema, { target: "draft-7" }).type).toBe("object");
-    expect(
-      toolInputs.avatar_cue.safeParse({ kind: "motion", id: "happy" }).success,
-    ).toBe(false);
-    expect(
-      toolInputs.avatar_cue.safeParse({ kind: "expression", id: "wave" })
-        .success,
-    ).toBe(false);
-    expect(
-      toolInputs.avatar_cue.safeParse({ kind: "motion", id: "wave" }).success,
-    ).toBe(true);
   });
   it("does not interpret quotes or ambiguous acknowledgements as confirmation", () => {
     for (const input of [

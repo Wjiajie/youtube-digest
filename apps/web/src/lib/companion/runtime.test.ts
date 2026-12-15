@@ -548,4 +548,59 @@ describe("companion browser lifecycle without microphone or provider access", ()
     ).toHaveLength(1);
     expect(latest().error).toContain("回复暂时中断");
   });
+  it("answers a finished transcript with the companion model and reads that text aloud", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body));
+        bodies.push(body);
+        return body.operation === "voice"
+          ? Promise.resolve(Response.json(bootstrap))
+          : Promise.resolve(
+              new Response(
+                'data: {"type":"delta","text":"先拍三张。"}\n\ndata: {"type":"done","messages":[],"actions":[]}\n\n',
+                { headers: { "Content-Type": "text/event-stream" } },
+              ),
+            );
+      }),
+    );
+    const { value, latest } = runtime();
+    await value.startVoice();
+    const socket = sockets[0];
+    socket.event({ type: "ready" });
+    socket.event({ type: "listening", epoch: 1 });
+    socket.event({
+      type: "user",
+      id: "stale",
+      text: "过期的问题",
+      epoch: 0,
+      brain: "companion",
+    });
+    await settle();
+    expect(bodies.filter((body) => body.operation === "text")).toHaveLength(0);
+    socket.event({
+      type: "user",
+      id: "spoken",
+      text: "今天先做什么",
+      epoch: 1,
+      brain: "companion",
+    });
+    for (let i = 0; i < 40 && !socket.sent.some((event) => event.type === "text_end"); i++)
+      await Promise.resolve();
+    expect(bodies.filter((body) => body.operation === "text")).toEqual([
+      expect.objectContaining({
+        operation: "text",
+        text: "今天先做什么",
+        modality: "voice",
+      }),
+    ]);
+    expect(socket.sent.filter((event) => event.type === "speak_append")).toEqual([
+      { type: "speak_append", text: "先拍三张。" },
+    ]);
+    expect(socket.sent.filter((event) => event.type === "text_end")).toEqual([
+      { type: "text_end", user: "今天先做什么", assistant: "先拍三张。" },
+    ]);
+    expect(latest()).toMatchObject({ subtitle: "先拍三张。", error: "" });
+  });
 });

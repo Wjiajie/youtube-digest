@@ -183,65 +183,92 @@ describe("model-specific avatar tools", () => {
   const capabilities = {
     revision: "8cb93a31-bf3f-4444-bb24-7cb53831f101",
     modelId: "model-a",
-    controls: [{ kind: "expression", id: "smile", label: "微笑" }],
+    controls: [
+      { kind: "expression", id: "happy", label: "开心" },
+      { kind: "expression", id: "relaxed", label: "放松" },
+      { kind: "expression", id: "neutral", label: "中性" },
+      { kind: "motion", id: "idle", label: "待机" },
+      { kind: "motion", id: "wave", label: "挥手" },
+      { kind: "clothing", id: "hat", label: "帽子" },
+    ],
   };
-  const cue = { revision: capabilities.revision, kind: "expression", id: "smile", value: 0.8 };
-  it("only exposes the current avatar tool when a usable model is available", async () => {
-    const empty = await (await POST(signed({ kind: "initialize", capabilities: null }))).json();
-    expect(empty.tools.map((t: any) => t.name)).not.toContain("avatar_cue");
-    expect(empty.tools.map((t: any) => t.name)).not.toContain("avatar_control");
-    expect(empty.tools.map((t: any) => t.name)).toContain("read_goals");
-    const loaded = await (await POST(signed({ kind: "initialize", capabilities }))).json();
-    expect(loaded.tools.map((t: any) => t.name)).toContain("avatar_control");
-    expect(loaded.instructions).toContain("avatar_control");
-    expect(JSON.stringify(loaded.tools)).toContain("smile");
-    const modelB = { ...capabilities, revision: "8cb93a31-bf3f-4444-bb24-7cb53831f102", modelId: "model-b", controls: [{ kind: "motion", id: "wave", label: "挥手" }] };
-    const switched = await (await POST(signed({ kind: "avatar_capabilities", capabilities: modelB }))).json();
-    expect(JSON.stringify(switched.tools)).toContain("wave");
-    expect(JSON.stringify(switched.tools)).not.toContain("smile");
-    const changed = await (await POST(signed({ kind: "avatar_capabilities", capabilities: null }))).json();
-    expect(changed.tools.map((t: any) => t.name)).not.toContain("avatar_control");
-    expect(changed.tools.map((t: any) => t.name)).toContain("read_goals");
+  const clothing = { revision: capabilities.revision, kind: "clothing", id: "hat", value: true };
+  it("returns only voice preferences on bridge initialize without leaking tools", async () => {
+    const initialized = await (await POST(signed({ kind: "initialize" }))).json();
+    expect(initialized).toEqual({
+      ok: true,
+      preferences: { value: defaultPreferences, revision: 0 },
+    });
+    const rejected = await POST(signed({ kind: "avatar_capabilities", capabilities }));
+    expect(rejected.status).toBe(422);
   });
-  it("checks voice control parameters against the supplied capability directory", async () => {
-    const execute = async (args: unknown, current: unknown = capabilities) =>
-      (await POST(signed({ kind: "tool", messageId: userMessage, name: "avatar_control", arguments: args, callId: "voice:1", capabilities: current }))).json();
-    expect(await execute(cue)).toMatchObject({ result: { ok: true }, cue });
-    for (const args of [{ ...cue, id: "other" }, { ...cue, revision: "8cb93a31-bf3f-4444-bb24-7cb53831f102" }, { ...cue, value: 2 }]) {
-      const result = await execute(args);
-      expect(result.result.ok).toBe(false);
-      expect(result.cue).toBeUndefined();
-    }
-    expect((await execute(cue, null)).result.ok).toBe(false);
-    const legacy = await (await POST(signed({ kind: "tool", messageId: userMessage, name: "avatar_cue", arguments: { kind: "motion", id: "wave" }, callId: "voice:2", capabilities }))).json();
-    expect(legacy.result.ok).toBe(false);
-    expect(legacy.cue).toBeUndefined();
-  });
-  it("exposes and validates the active model tool in text streaming", async () => {
+  it("checks appearance controls on text avatar_control and rejects invalid values", async () => {
     cookieIdentity();
-    let valid: any, invalid: any;
-    fixture.stream.mockImplementation(({ tools }: any) => ({ fullStream: (async function* () {
-      valid = await tools.avatar_control.execute(cue, { toolCallId: "v" });
-      invalid = await tools.avatar_control.execute({ ...cue, id: "unknown" }, { toolCallId: "i" });
-      yield { type: "text-delta", text: "好。" };
-    })() }));
+    let validResult: any;
+    let invalidResults: any[] = [];
+    fixture.stream.mockImplementation(({ tools }: any) => ({
+      fullStream: (async function* () {
+        validResult = await tools.avatar_control.execute(clothing, { toolCallId: "a1" });
+        for (const args of [
+          { revision: capabilities.revision, kind: "expression", id: "happy", value: 0.8 },
+          { ...clothing, id: "other" },
+          { ...clothing, revision: "8cb93a31-bf3f-4444-bb24-7cb53831f102" },
+          { ...clothing, value: 2 },
+        ]) {
+          invalidResults.push(await tools.avatar_control.execute(args, { toolCallId: "a2" }));
+        }
+        yield { type: "text-delta", text: "好的。" };
+      })(),
+    }));
+    const response = await POST(request({ operation: "text", id: userMessage, text: "戴帽子", capabilities }));
+    const stream = await response.text();
+    expect(validResult).toEqual({ ok: true });
+    expect(stream).toContain(JSON.stringify(clothing));
+    for (const result of invalidResults) expect(result.ok).toBe(false);
+  });
+  it("requires a performance choice before the reply and falls back when it is missing", async () => {
+    cookieIdentity();
+    let choice: any;
+    fixture.stream.mockImplementation(({ tools, prepareStep }: any) => {
+      const first = prepareStep({ stepNumber: 0, messages: [] });
+      const second = prepareStep({ stepNumber: 1, messages: [] });
+      expect(first.activeTools).toEqual(["perform"]);
+      expect(first.toolChoice).toEqual({ type: "tool", toolName: "perform" });
+      expect(second.activeTools).not.toContain("perform");
+      expect(second.activeTools).toContain("read_goals");
+      expect(second.activeTools).toContain("avatar_control");
+      expect(second.toolChoice).toBe("auto");
+      return { fullStream: (async function* () {
+        choice = await tools.perform.execute({ expression: "happy", motion: "wave" }, { toolCallId: "v" });
+        yield { type: "text-delta", text: "好。" };
+      })() };
+    });
     const response = await POST(request({ operation: "text", id: userMessage, text: "笑一下", capabilities }));
     const stream = await response.text();
-    expect(valid.ok).toBe(true);
-    expect(invalid.ok).toBe(false);
-    expect(stream.match(/"type":"cue"/g)).toHaveLength(1);
-    expect(stream).toContain(JSON.stringify(cue));
+    expect(choice).toMatchObject({ ok: true, expression: "happy", motion: "wave" });
+    expect(stream.match(/"type":"cue"/g)).toHaveLength(2);
+    expect(stream).toContain(JSON.stringify({ revision: capabilities.revision, kind: "expression", id: "happy", value: 0.45, duration: 4 }));
+    expect(stream).toContain(JSON.stringify({ revision: capabilities.revision, kind: "motion", id: "wave" }));
     const tools = fixture.stream.mock.calls[0][0].tools;
-    expect(tools.avatar_control).toBeDefined();
+    expect(tools.perform).toBeDefined();
     expect(tools.avatar_cue).toBeUndefined();
+
+    fixture.stream.mockImplementation(() => ({ fullStream: (async function* () {
+      yield { type: "text-delta", text: "在的。" };
+    })() }));
+    const fallback = await (await POST(request({ operation: "text", id: crypto.randomUUID(), text: "你好", capabilities }))).text();
+    expect(fallback).toContain(JSON.stringify({ revision: capabilities.revision, kind: "expression", id: "relaxed", value: 0.45, duration: 4 }));
+    expect(fallback).toContain(JSON.stringify({ revision: capabilities.revision, kind: "motion", id: "idle" }));
   });
   it("does not expose avatar tools in text without a model", async () => {
     cookieIdentity();
     const response = await POST(request({ operation: "text", id: userMessage, text: "你好", capabilities: null }));
     await response.text();
-    const tools = fixture.stream.mock.calls[0][0].tools;
-    expect(tools.avatar_cue).toBeUndefined();
-    expect(tools.avatar_control).toBeUndefined();
+    const options = fixture.stream.mock.calls[0][0];
+    expect(options.tools.avatar_cue).toBeUndefined();
+    expect(options.tools.avatar_control).toBeUndefined();
+    expect(options.tools.perform).toBeUndefined();
+    expect(options.prepareStep({ stepNumber: 0, messages: [] }).toolChoice).toBe("auto");
   });
 });
 
@@ -317,10 +344,10 @@ describe("authenticated gateway delegation", () => {
     expect(await response.json()).toEqual({ ok: false, code: "stale_session" });
     expect(fixture.rpc).not.toHaveBeenCalled();
   });
-  it("does not allow an expired signed ticket to execute a business operation", async () => {
+  it("does not allow an expired signed ticket to execute a bridge operation", async () => {
     const response = await POST(
       signed(
-        { kind: "user", id: userMessage, text: "确认保存" },
+        { kind: "initialize" },
         { issuedAt: Date.now() - 120_000, expiresAt: Date.now() - 1 },
       ),
     );
@@ -340,62 +367,32 @@ describe("authenticated gateway delegation", () => {
 });
 
 describe("confirmation and model tool isolation", () => {
-  it("does not treat a model-generated assistant acknowledgement as user confirmation", async () => {
-    pendingAction();
-    const response = await POST(
-      signed({
-        kind: "assistant",
-        id: userMessage,
-        text: "确认保存",
-        actionId: action,
-      }),
-    );
-    expect(response.status).toBe(200);
-    expect(fixture.rpc).not.toHaveBeenCalled();
-    expect(fixture.messages[0].role).toBe("assistant");
-  });
   it.each(["好", "不要确认保存", "他说确认保存", "确认保存吗？"])(
     "does not confirm an ambiguous or quoted user transcript: %s",
     async (text) => {
       pendingAction();
+      cookieIdentity();
       const response = await POST(
-        signed({ kind: "user", id: userMessage, text }),
+        request({ operation: "text", id: userMessage, text, modality: "voice" }),
       );
+      await response.text();
       expect(response.status).toBe(200);
-      expect(fixture.rpc).not.toHaveBeenCalled();
+      expect(fixture.rpc).not.toHaveBeenCalledWith(
+        "confirm_companion_action",
+        expect.anything(),
+      );
     },
   );
-  it("binds explicit voice confirmation to the persisted user message and selected proposal", async () => {
-    pendingAction();
-    const response = await POST(
-      signed({
-        kind: "user",
-        id: userMessage,
-        text: "确认保存！",
-        actionId: action,
-      }),
-    );
-    expect(response.status).toBe(200);
-    expect(fixture.rpc).toHaveBeenCalledWith("confirm_companion_action", {
-      p_id: action,
-      p_mode: "voice",
-      p_message_id: userMessage,
-    });
-    expect(fixture.messages[0]).toMatchObject({
-      id: userMessage,
-      role: "user",
-      text: "确认保存！",
-    });
-    expect(fixture.messages[1].text).toContain("已保存");
-  });
   it("never persists a success acknowledgement when the formal confirmation RPC fails", async () => {
     pendingAction();
+    cookieIdentity();
     fixture.rpc.mockResolvedValue({ data: null, error: { code: "40001" } });
     const response = await POST(
-      signed({
-        kind: "user",
+      request({
+        operation: "text",
         id: userMessage,
         text: "确认保存",
+        modality: "voice",
         actionId: action,
       }),
     );
@@ -418,19 +415,13 @@ describe("confirmation and model tool isolation", () => {
       const response = await POST(
         mode === "click"
           ? request({ operation: "confirm", id: action })
-          : mode === "text"
-            ? request({
-                operation: "text",
-                id: userMessage,
-                text: "确认保存",
-                actionId: action,
-              })
-            : signed({
-                kind: "user",
-                id: userMessage,
-                text: "确认保存",
-                actionId: action,
-              }),
+          : request({
+              operation: "text",
+              id: userMessage,
+              text: "确认保存",
+              modality: mode,
+              actionId: action,
+            }),
       );
       expect(response.status).toBe(200);
       const body = await response.json();
@@ -490,19 +481,13 @@ describe("confirmation and model tool isolation", () => {
       pendingAction();
       cookieIdentity();
       const response = await POST(
-        modality === "voice"
-          ? signed({
-              kind: "user",
-              id: userMessage,
-              text: "确认保存",
-              actionId,
-            })
-          : request({
-              operation: "text",
-              id: userMessage,
-              text: "确认保存",
-              actionId,
-            }),
+        request({
+          operation: "text",
+          id: userMessage,
+          text: "确认保存",
+          modality,
+          actionId,
+        }),
       );
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({
@@ -535,7 +520,32 @@ describe("confirmation and model tool isolation", () => {
     });
     expect(fixture.stream).not.toHaveBeenCalled();
   });
-  it("rejects a model tool that attempts to invoke formal confirmation directly", async () => {
+  it("stores a spoken companion turn as voice and confirms it in voice mode", async () => {
+    pendingAction();
+    cookieIdentity();
+    const response = await POST(
+      request({
+        operation: "text",
+        id: userMessage,
+        text: "确认保存",
+        modality: "voice",
+        actionId: action,
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(fixture.rpc).toHaveBeenCalledWith("confirm_companion_action", {
+      p_id: action,
+      p_mode: "voice",
+      p_message_id: userMessage,
+    });
+    expect(fixture.messages.find((message) => message.role === "user")).toMatchObject({
+      text: "确认保存",
+      modality: "voice",
+    });
+    expect(fixture.messages.find((message) => message.role === "assistant")?.modality).toBe("voice");
+    expect(fixture.stream).not.toHaveBeenCalled();
+  });
+  it("rejects legacy bridge tool calls with 422", async () => {
     const response = await POST(
       signed({
         kind: "tool",
@@ -545,10 +555,7 @@ describe("confirmation and model tool isolation", () => {
         callId: "model-attempt",
       }),
     );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({
-      result: { ok: false, code: "unknown_tool" },
-    });
+    expect(response.status).toBe(422);
     expect(fixture.rpc).not.toHaveBeenCalled();
   });
   it("exposes preparation tools to the text model while withholding apply and confirmation tools", async () => {
