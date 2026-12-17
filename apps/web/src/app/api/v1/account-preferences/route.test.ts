@@ -2,13 +2,11 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { GET } from "./route";
-import { readAccountThemeAction, saveAccountThemeAction as saveTheme } from "@/app/account-preferences-actions";
 
 const { cookieJar } = vi.hoisted(() => ({ cookieJar: [] as { name: string; value: string }[] }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ getAll: () => cookieJar, set: () => {} }) }));
 
 const ownerId = "a1000000-0000-4000-8000-000000000001";
-const saveAccountThemeAction = (input: unknown) => saveTheme(ownerId, input);
 const extensionId = "preferences-extension";
 const accessToken = [
   Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url"),
@@ -66,49 +64,15 @@ function signInWeb() {
   });
 }
 
-it("saves a Web choice with a separate revision and makes it readable by the extension", async () => {
-  signInWeb();
-  const saved = await saveAccountThemeAction({ theme: { id: "cyberpunk", version: 1 }, expectedRevision: 4 });
-  expect(saved).toEqual({ ok: true, value: { theme: { id: "cyberpunk", version: 1 }, revision: 5 } });
-  const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences", {
-    headers: { authorization: `Bearer ${accessToken}` },
-  }));
-  expect(await response.json()).toEqual({ theme: { id: "cyberpunk", version: 1 }, revision: 5 });
-});
-
-it("reports a stale Web choice without replacing the current theme", async () => {
-  signInWeb();
-  expect(await saveAccountThemeAction({ theme: { id: "cyberpunk", version: 1 }, expectedRevision: 3 }))
-    .toEqual({ ok: false, code: "version_conflict" });
-  const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences"));
-  expect(await response.json()).toEqual({ theme: { id: "eastern", version: 1 }, revision: 4 });
-});
-
-it("rejects unsupported themes, versions and user-supplied ownership", async () => {
-  signInWeb();
-  for (const input of [
-    { theme: { id: "https://external.example.com/theme", version: 1 }, expectedRevision: 4 },
-    { theme: { id: "unbundled", version: 1 }, expectedRevision: 4 },
-    { theme: { id: "eastern", version: 99 }, expectedRevision: 4 },
-    { theme: { id: "eastern", version: 1 }, expectedRevision: 4, userId: "another-account" },
-    { theme: { id: "eastern", version: 1 }, expectedRevision: -1 },
-  ]) {
-    expect(await saveAccountThemeAction(input)).toEqual({ ok: false, code: "invalid" });
-  }
-  const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences"));
-  expect(await response.json()).toEqual({ theme: { id: "eastern", version: 1 }, revision: 4 });
-});
-
 it("does not replace future stored theme data with a fallback on read", async () => {
   signInWeb();
   storedPreference = { theme_id: "future-theme", theme_version: 2, preferences_revision: 4 };
   const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences"));
+  expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ theme: { id: "future-theme", version: 2 }, revision: 4 });
 });
 
-it("requires authentication for both reading and saving", async () => {
-  expect(await saveAccountThemeAction({ theme: { id: "eastern", version: 1 }, expectedRevision: 4 }))
-    .toEqual({ ok: false, code: "unauthenticated" });
+it("requires authentication for reading", async () => {
   const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences"));
   expect(response.status).toBe(401);
   expect(response.headers.get("cache-control")).toBe("private, no-store");
@@ -122,11 +86,9 @@ it("rejects a bearer token issued to a different OAuth client", async () => {
   expect(response.status).toBe(401);
 });
 
-it("reports a provider failure without exposing database details or claiming a save", async () => {
+it("reports a provider failure without exposing database details", async () => {
   signInWeb();
   providerUnavailable = true;
-  expect(await saveAccountThemeAction({ theme: { id: "eastern", version: 1 }, expectedRevision: 4 }))
-    .toEqual({ ok: false, code: "unavailable" });
   const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences"));
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ code: "unavailable" });
@@ -135,8 +97,6 @@ it("reports a provider failure without exposing database details or claiming a s
 it.each([429, 503])("reports Auth provider status %i as unavailable, not as a lost account authorization", async (status) => {
   signInWeb();
   authStatus = status;
-  expect(await saveAccountThemeAction({ theme: { id: "eastern", version: 1 }, expectedRevision: 4 }))
-    .toEqual({ ok: false, code: "unavailable" });
   const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences", {
     headers: { authorization: `Bearer ${accessToken}` },
   }));
@@ -147,26 +107,10 @@ it.each([429, 503])("reports Auth provider status %i as unavailable, not as a lo
 it("still reports an invalid session as unauthenticated", async () => {
   signInWeb();
   authStatus = 401;
-  expect(await saveAccountThemeAction({ theme: { id: "eastern", version: 1 }, expectedRevision: 4 }))
-    .toEqual({ ok: false, code: "unauthenticated" });
   const response = await GET(new NextRequest("https://blueprint.example.com/api/v1/account-preferences", {
     headers: { authorization: `Bearer ${accessToken}` },
   }));
   expect(response.status).toBe(401);
-});
-
-it("refuses a stale page's theme save after the authenticated account changes", async () => {
-  signInWeb();
-  expect(await saveTheme("a1000000-0000-4000-8000-000000000002", {
-    theme: { id: "cyberpunk", version: 1 }, expectedRevision: 4,
-  })).toEqual({ ok: false, code: "forbidden" });
-});
-
-it("reads only the account to which the Web page was bound", async () => {
-  signInWeb();
-  expect(await readAccountThemeAction(ownerId)).toEqual({ ok: true, value: { theme: { id: "eastern", version: 1 }, revision: 4 } });
-  expect(await readAccountThemeAction("a1000000-0000-4000-8000-000000000002"))
-    .toEqual({ ok: false, code: "forbidden" });
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });

@@ -15,7 +15,7 @@ export function PathsOverview({ goals }: { goals: GoalProgressView[] }) {
   return <section className="formal-paths" aria-label="全部正式路径">
     <header className="path-heading"><p className="path-eyebrow">Blueprint / Paths</p><h1>全部正式路径</h1>
       <p>从一个目标进入完整路径，核对下一步与完成依据。</p>
-      <Link className="bp-button" href="/blueprint/edit">编辑路径提案</Link></header>
+      <Link className="bp-button" href="/">回到管家创建或调整目标</Link></header>
     {goals.length ? <div className="path-goal-grid">{goals.map(view => <article className="path-goal-card" key={view.goal.id}>
       <p className="path-eyebrow">{view.nodes.length} 个节点 · {view.goal.stages.length} 个阶段</p>
       <h2><Link href={`/paths/${encodeURIComponent(view.goal.id)}`}>{view.goal.title}</Link></h2>
@@ -24,7 +24,7 @@ export function PathsOverview({ goals }: { goals: GoalProgressView[] }) {
         ? `${view.next.completion === "needs_review" ? "先复核" : "下一步"}：${view.next.node.title}`
         : view.allSelfConfirmed ? "全部节点已自我确认，不代表目标已经达成。" : "查看完整路径，核对自己的进展。"}</p>
       <p className="path-muted">{view.confirmedCheckpoints} 个检查点已自我确认{view.needsReviewCount ? ` · ${view.needsReviewCount} 个节点待复核` : ""}</p>
-    </article>)}</div> : <div className="path-empty"><h2>还没有正式路径</h2><p>可以先梳理目标定义，再通过路径提案建立节点。</p><Link className="bp-button" href="/goals">梳理目标定义</Link></div>}
+    </article>)}</div> : <div className="path-empty"><h2>还没有正式路径</h2><p>回到首页和管家聊聊你的目标，确认后会在这里展示完整路径。</p><Link className="bp-button" href="/">回到管家创建目标</Link></div>}
   </section>;
 }
 
@@ -33,7 +33,7 @@ export function GoalPathView({ goal, selectedNodeId }: { goal: GoalProgressView;
   const nodeNames = new Map(goal.nodes.map(view => [view.node.id, view.node.title]));
   const stages = goal.goal.stages;
   return <section className="formal-paths" aria-label="正式目标路径">
-    <nav className="path-navigation" aria-label="路径导航"><Link className="bp-button" href="/paths">← 全部正式路径</Link><Link className="bp-button" href="/blueprint/edit">编辑路径提案</Link></nav>
+    <nav className="path-navigation" aria-label="路径导航"><Link className="bp-button" href="/paths">← 全部正式路径</Link><Link className="bp-button" href="/">回到管家</Link></nav>
     <header className="path-heading"><p className="path-eyebrow">Blueprint / Your Path</p><h1>{goal.goal.title}</h1>
       {goal.goal.description ? <p className="path-preserve">{goal.goal.description}</p> : null}
       <p className="path-muted">{goal.nodes.length} 个节点 · {goal.confirmedCheckpoints} 个检查点已自我确认。自评不代表系统认证掌握。</p>

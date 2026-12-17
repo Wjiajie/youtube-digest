@@ -1,0 +1,26 @@
+{
+  "name": "@blueprint/puppet-pipeline",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@blueprint/puppet-2d": "3.0.0",
+    "@google/genai": "^3.8.0",
+    "pngjs": "^7.0.0",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "@types/pngjs": "^6.0.5",
+    "typescript": "7.0.2",
+    "vitest": "4.1.11"
+  }
+}

@@ -33,7 +33,7 @@ test("all formal goals remain reachable beyond the home focus limit and empty pa
   expect(host.textContent).toContain("正式目标 7");
   expect(host.textContent).toContain("等待规划");
   expect(host.textContent).not.toContain("100%");
-  expect(host.querySelector('a[href="/blueprint/edit"]')).not.toBeNull();
+  expect(host.querySelector('a[href="/"]')).not.toBeNull();
 });
 
 test("the full path retains all four resource-free node kinds, ordered stages and named prerequisites", () => {

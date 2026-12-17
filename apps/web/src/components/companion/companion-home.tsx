@@ -13,7 +13,7 @@ import {
   type CompanionState,
 } from "@/lib/companion/runtime";
 import { AvatarStage } from "./avatar-stage";
-import type { AvatarController } from "./avatar-controller";
+import type { AvatarController } from "./puppet-2d-controller";
 import type { AvatarCapabilitiesSnapshot } from "@/lib/companion/avatar-capabilities";
 import "./companion.css";
 
@@ -265,7 +265,7 @@ export function CompanionHome({
     state?.actions.find((a) => a.kind !== "planning") ?? state?.actions[0];
   return (
     <main className="companion-home" data-testid="companion-home">
-      <h1 className="companion-input-label">蓝图 · Shayna 管家</h1>
+      <h1 className="companion-input-label">蓝图 · 虚拟管家</h1>
       <AvatarStage ref={avatar} value={value} onAgentCapabilities={(caps) => {
         avatarCapabilities.current = caps;
         runtime.current?.setAvatarCapabilities(caps);
@@ -306,7 +306,7 @@ export function CompanionHome({
           }}
         >
           <label className="companion-input-label" htmlFor="companion-input">
-            和 Shayna 对话
+            和管家对话
           </label>
           <textarea
             id="companion-input"
@@ -449,7 +449,7 @@ export function CompanionHome({
             <div className="companion-message-list">
               {[...older, ...(state?.messages ?? [])].map((m) => (
                 <article key={m.id} className={m.role}>
-                  <span>{m.role === "user" ? "你" : "Shayna"}</span>
+                  <span>{m.role === "user" ? "你" : "管家"}</span>
                   <p>{m.text}</p>
                   {m.interrupted && <small>此回复已中断</small>}
                 </article>

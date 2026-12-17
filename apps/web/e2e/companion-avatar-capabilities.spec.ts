@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("loaded VRM advertises its controls and receives a simulated conversation response", async ({ page }) => {
+test("loaded 2D puppet advertises its controls and receives a simulated conversation response", async ({ page }) => {
   let requested: any;
   await page.route("**/api/companion", async (route) => {
     const body = route.request().postDataJSON();
@@ -16,7 +16,7 @@ test("loaded VRM advertises its controls and receives a simulated conversation r
   await page.goto("/");
   await expect(page.locator("[data-avatar-ready='true']")).toBeVisible({ timeout: 90000 });
   await expect(page.locator(".companion-view-controls")).toHaveCount(0);
-  await page.getByRole("textbox", { name: "和 Shayna 对话" }).fill("你好");
+  await page.getByRole("textbox", { name: "和管家对话" }).fill("你好");
   await page.getByRole("button", { name: "发送文字" }).click();
   await expect.poll(() => requested?.capabilities?.controls?.length ?? 0).toBeGreaterThan(0);
   expect(requested.capabilities.revision).toMatch(/^[0-9a-f-]{36}$/);

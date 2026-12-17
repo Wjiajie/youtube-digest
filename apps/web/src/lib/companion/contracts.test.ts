@@ -1,11 +1,28 @@
 import { describe, expect, it } from "vitest";
 import {
+  appearanceSchema,
   avatarCueSchema,
   isExplicitConfirmation,
   toolInputs,
 } from "./contracts";
 import { z } from "zod";
 describe("companion command boundaries", () => {
+  it("strips legacy VRM preference fields safely while preserving voice and clothing", () => {
+    const parsed = appearanceSchema.parse({
+      variant: "shayna-vrm1",
+      hair: { bangs: 0.5 },
+      raw: { blink: 1 },
+      clothing: { outer_jacket: false },
+      volume: 0.65,
+    });
+    expect(parsed).toEqual({
+      characterId: "companion-v1",
+      clothing: { outer_jacket: false },
+      physicsEnabled: true,
+      voice: "zh_female_vv_jupiter_bigtts",
+      volume: 0.65,
+    });
+  });
   it("publishes object-root provider tool schemas", () => {
     for (const schema of Object.values(toolInputs))
       expect(z.toJSONSchema(schema, { target: "draft-7" }).type).toBe("object");

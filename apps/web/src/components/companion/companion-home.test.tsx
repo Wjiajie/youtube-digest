@@ -212,7 +212,7 @@ describe("Shayna full-screen home with the real text runtime", () => {
     ).toBe(true);
     expect(
       host.querySelector('label[for="companion-input"]')?.textContent,
-    ).toBe("和 Shayna 对话");
+    ).toBe("和管家对话");
     await click('[aria-label="打开菜单"]');
     expect(
       host.querySelector('nav a[href="/settings/companion"]')?.textContent,

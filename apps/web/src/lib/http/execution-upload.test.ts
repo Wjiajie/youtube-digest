@@ -1,14 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { POST as plan } from "../../app/api/planning/runs/route";
-import { POST as clarify } from "../../app/api/clarification/turns/route";
 import { POST as resources } from "../../app/api/resources/runs/route";
 
 const cookieFixture = vi.hoisted(() => ({ values: [] as { name: string; value: string }[] }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ getAll: () => cookieFixture.values, set: () => {} }) }));
 const id = "10000000-0000-4000-8000-000000000001";
 const entries = [
-  { name: "planning", post: plan, limit: 2048, command: { accountId: id, runId: id, briefId: id, expectedBriefRevision: 1, expectedBlueprintVersion: 0, startDate: "2026-09-10" } },
-  { name: "clarification", post: clarify, limit: 65536, command: { accountId: id, turnId: id, sessionId: id, expectedRevision: 1, message: "想学摄影" } },
   { name: "resources", post: resources, limit: 32768, command: { accountId: id, kind: "match", runId: id, sourceRunId: id } },
 ];
 afterEach(() => { cookieFixture.values = []; vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });

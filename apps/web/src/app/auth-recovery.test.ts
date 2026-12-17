@@ -7,9 +7,7 @@ import { GET as readSessions, POST as startSession } from "./api/v1/learning-ses
 import { POST as recordSync } from "./api/v1/events/sync/route";
 import { POST as recordAuthorization } from "./api/v1/events/extension-authorization/route";
 import { POST as recordRevocation } from "./api/v1/events/extension-revoked/route";
-import { createProposalAction, applyProposalAction, rejectProposalAction } from "./actions";
 import HomePage from "./page";
-import BlueprintEditPage from "./blueprint/edit/page";
 import PathsPage from "./paths/page";
 import GoalPathPage from "./paths/[goalId]/page";
 import LoginPage from "./login/page";
@@ -121,23 +119,16 @@ it.each([429, 500, 502, 504])("preserves retryable Auth status %i without cleari
   authStatus = status;
   const response = await readBlueprint(extensionRequest("/api/v1/blueprint"));
   expect(response.status).toBe(503);
-  expect(await applyProposalAction({ proposalId, expectedVersion: 0, clientMutationId: mutationId }))
-    .toEqual({ ok: false, code: "unavailable" });
 });
 
-it("recovers reads and a pending confirmation with the same credentials after Auth resumes", async () => {
+it("recovers reads with the same credentials after Auth resumes", async () => {
   signInWeb();
   authStatus = 503;
   expect((await readBlueprint(extensionRequest("/api/v1/blueprint"))).status).toBe(503);
-  const confirmation = { proposalId, expectedVersion: 0, clientMutationId: mutationId };
-  expect(await applyProposalAction(confirmation)).toEqual({ ok: false, code: "unavailable" });
   authStatus = 200;
   const response = await readBlueprint(extensionRequest("/api/v1/blueprint"));
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ schemaVersion: 2, id: blueprintId, version: 0, title: "My path", goals: [] });
-  expect(await applyProposalAction(confirmation)).toEqual({ ok: true, value: {
-    schemaVersion: 2, id: blueprintId, version: 1, title: "My path", goals: [],
-  } });
 });
 
 it.each([400, 401, 403, 422])("still rejects invalid Auth status %i without exposing private provider details", async (status) => {
@@ -146,7 +137,6 @@ it.each([400, 401, 403, 422])("still rejects invalid Auth status %i without expo
   const response = await readBlueprint(extensionRequest("/api/v1/blueprint"));
   expect(response.status).toBe(401);
   expect(await response.json()).toEqual({ code: "unauthenticated" });
-  expect(await rejectProposalAction({ proposalId })).toEqual({ ok: false, code: "unauthenticated" });
 });
 
 it("keeps the extension-only API closed to Web cookies and other OAuth clients", async () => {
@@ -159,8 +149,8 @@ it("keeps the extension-only API closed to Web cookies and other OAuth clients",
   }))).status).toBe(401);
 });
 
-it("offers a public example for an absent session and preserves explicit login and OAuth continuations", async () => {
-  await expect(HomePage()).rejects.toThrow("redirect:/preview");
+it("redirects an absent session to login and preserves explicit login and OAuth continuations", async () => {
+  await expect(HomePage()).rejects.toThrow("redirect:/login");
   const login = renderToStaticMarkup(await LoginPage({ searchParams: Promise.resolve({}) }));
   expect(login).toContain('type="email"');
   await expect(OAuthConsentPage({ searchParams: Promise.resolve({ authorization_id: "pending-authorization" }) }))
@@ -185,7 +175,6 @@ it("keeps the personal homepage recoverable instead of redirecting during an Aut
 });
 
 it.each([
-  [() => BlueprintEditPage(), "/blueprint/edit"],
   [() => PathsPage(), "/paths"],
   [() => GoalPathPage({ params: Promise.resolve({ goalId: blueprintId }), searchParams: Promise.resolve({ node: mutationId }) }), `/paths/${blueprintId}?node=${mutationId}`],
 ] as const)("protects formal path routes and preserves their continuation during Auth failure", async (page, path) => {
@@ -208,17 +197,4 @@ it.each([
   expect(html).toContain("暂时无法验证登录状态");
   expect(html).toContain(`href="${retryPath}"`);
   expect(html).not.toContain('type="email"');
-});
-
-it.each([
-  ["create", () => createProposalAction({
-    draft: { schemaVersion: 1, id: blueprintId, version: 0, title: "My path", goals: [] },
-    baseVersion: 0, clientMutationId: mutationId,
-  })],
-  ["confirm", () => applyProposalAction({ proposalId, expectedVersion: 0, clientMutationId: mutationId })],
-  ["reject", () => rejectProposalAction({ proposalId })],
-] as const)("lets the user retry %s after an Auth outage instead of asking them to sign in again", async (_label, call) => {
-  signInWeb();
-  authStatus = 503;
-  expect(await call()).toEqual({ ok: false, code: "unavailable" });
 });

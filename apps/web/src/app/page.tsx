@@ -12,7 +12,7 @@ export default async function HomePage() {
   if (!identity.ok) {
     if (identity.code === "unavailable")
       return <AuthUnavailable retryPath="/" />;
-    redirect("/preview");
+    redirect("/login");
   }
   const { actor, client } = identity.value;
   const result = await readNodeStatusWorkspace(client, actor).catch(() => ({

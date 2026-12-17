@@ -5,18 +5,14 @@ import {
 } from "@blueprint/domain";
 
 export const appearanceSchema = z.object({
-  variant: z
-    .enum([
-      "shayna-vrm1",
-      "shayna-short",
-      "shayna-virtualcast",
-      "shayna-vrm0",
-      "shayna-vrm0-short",
-    ])
-    .default("shayna-vrm1"),
+  characterId: z
+    .string()
+    .min(1)
+    .max(120)
+    .regex(/^[a-zA-Z0-9._-]+$/)
+    .default("companion-v1"),
   clothing: z.record(z.string().max(100), z.boolean()).default({}),
-  hair: z.record(z.string().max(100), z.number().min(0).max(1)).default({}),
-  raw: z.record(z.string().max(200), z.number().min(0).max(1)).default({}),
+  physicsEnabled: z.boolean().default(true),
   voice: z
     .enum([
       "zh_female_vv_jupiter_bigtts",

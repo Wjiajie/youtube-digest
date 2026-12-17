@@ -2,18 +2,16 @@
 
 本目录同时记录当前 `3.0.0` M1 源码和后续产品方向。旧 `2.0.0` 本地原型已经固化到 Git 标签，不再作为当前安装或架构说明。
 
-## 当前重点：首页 VRM 虚拟管家
+## 当前重点：首页 2D 分层虚拟管家（MIT WebGL2 + Nano Banana 3）
 
-首页以全身 VRM 管家为中心，语音为主、文字为辅，辅助用户提出、执行和记录目标。管家负责调度各类模块；以后的“用户形象”模块可独立选型（例如 2.5D 分层），不影响管家的 VRM 链路。
+首页以自研 MIT 零 SDK WebGL2 2D 分层人物管家为中心，语音为主、文字为辅，辅助用户提出、执行和记录目标。人物形象采用「风格化人物原图 → Nano Banana 3 Zero-Recenter 分层拆分 → 自动绑定与 WebGL2 实时渲染（4×4 Cubic Bézier FFD + Stencil 遮罩 + 多摆头发/衣物物理 + 表情/动作/口型）」全自研管线，并为后续“用户传图自动生成”预留异步任务接缝。
 
-- [Shayna 管家 MVP](shayna-companion-mvp.md)：本地首页接入、私有资源配置、实时语音网关、确认闭环与实际验收边界。
-- [管家上下文压缩与本地记忆](companion-memory.md)：SDK／双链路、滚动摘要、语音安全续接与记忆组件取舍。
-- [对话驱动的角色能力](companion-avatar-capabilities.md)：与模型无关的表情／动作／服装／头发能力目录与校验协议。
-- [全身 VRM、语音优先管家与 AIRI / AITuberKit 复用评估](research/fullbody-voice-companion-2026-10-18/README.md)：已确认的 MVP 愿景与可复用模块。
-- 化身格式与生成调研：[VRM 格式与同类对比](research/avatar-formats-2026-10-18/README.md)、[照片 → VRM](research/photo-to-vrm-2026-10-18/README.md)、[参考图 → VRM 流水线](reference-image-to-vrm-pipeline.md)、[照片 → 风格化化身方案](research/avatar-pipeline-2026-10-18/README.md)、[VRM 技术地图与 P0 spike](research/vrm-3d-avatar-2026-10-18/README.md)。
-- 角色生成数据层：[Meshy 生成可行性](avatar-ai-generation-feasibility.md)、[avatar_runs 验收契约](avatar-runs-test-contract.md)。
+- [2D 分层人物引擎与生成管线架构](puppet-2d-architecture.md)：`packages/puppet-2d` 渲染与物理引擎、`packages/puppet-pipeline` Nano Banana 3 分层与自动绑定管线、`apps/web` 接入与后续用户传图异步 worker 接缝。
+- [管家上下文压缩与本地记忆](companion-memory.md)：单脑 DeepSeek + Volcengine ASR/TTS 语音链路、滚动摘要、语音安全续接与记忆组件取舍。
+- [对话驱动的角色能力](companion-avatar-capabilities.md)：与模型无关的表情／动作／服装／头发能力目录与校验协议（当前由 `Puppet2DAvatarController` 驱动）。
+- 角色生成数据层：[avatar_runs 验收契约](avatar-runs-test-contract.md)。
 
-已停止的武侠 3D 角色制作支线与被替代的方案草稿见[归档索引](archive/README.md)。
+已替换的历史 VRM 3D 路线、武侠 3D 角色制作支线与旧双主题 3D 面板方案草稿保留为调研参考与归档，见 [Shayna 管家 MVP（历史）](shayna-companion-mvp.md)、[VRM 调研目录](research/vrm-3d-avatar-2026-10-18/README.md) 与 [归档索引](archive/README.md)。
 
 ## 阅读顺序
 
@@ -93,7 +91,7 @@
 
 ## 一句话定义
 
-Blueprint 是一个 Agent 辅助的个人目标系统：把模糊目标变成可审阅、可执行的路径，并根据真实学习证据持续调整。3D 身份面板是核心表达；YouTube 是当前可选学习资源及其伴随学习场景。
+Blueprint 是一个 Agent 辅助的个人目标系统：以 2D 分层语音虚拟管家为核心入口，把模糊目标变成可审阅、可执行的路径，并根据真实学习证据持续调整；YouTube 是当前可选学习资源及其伴随学习场景。
 
 ## 当前交付形态
 

@@ -1,15 +1,26 @@
 "use client";
 import Link from "next/link";
-import { useRef, useState } from "react";
-import catalog from "@/lib/companion/shayna-catalog.json";
+import { useEffect, useRef, useState } from "react";
 import {
   defaultPreferences,
   type CompanionPreferences,
 } from "@/lib/companion/contracts";
 import { companionRequest, errorText } from "@/lib/companion/runtime";
 import { AvatarStage } from "./avatar-stage";
-import type { AvatarCapabilities, AvatarController } from "./avatar-controller";
+import type {
+  AvatarCapabilities,
+  AvatarController,
+} from "./puppet-2d-controller";
+import type { MotionId } from "@blueprint/puppet-2d";
 import "./companion.css";
+
+const MOTION_ITEMS: Array<{ id: MotionId; name: string }> = [
+  { id: "idle", name: "自然待机" },
+  { id: "wave", name: "挥手" },
+  { id: "stand", name: "站立" },
+  { id: "nod", name: "点头" },
+  { id: "think", name: "思考" },
+];
 
 export function CompanionSettings({
   initial = defaultPreferences,
@@ -27,12 +38,27 @@ export function CompanionSettings({
     [revision, setRevision] = useState(initialRevision),
     [tab, setTab] = useState("形象"),
     [caps, setCaps] = useState<AvatarCapabilities>(),
-    [search, setSearch] = useState(""),
+    [characters, setCharacters] = useState<Array<{ id: string; name: string }>>([
+      { id: initial.characterId, name: "小蓝 (2D 管家)" },
+    ]),
     [status, setStatus] = useState(""),
     [busy, setBusy] = useState(false);
   const avatar = useRef<AvatarController | undefined>(undefined);
+
+  useEffect(() => {
+    void fetch("/api/companion/assets?list=1")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.characters) && data.characters.length) {
+          setCharacters(data.characters);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const patch = (changes: Partial<CompanionPreferences>) =>
     setValue((v) => ({ ...v, ...changes }));
+
   const save = async () => {
     setBusy(true);
     try {
@@ -48,6 +74,9 @@ export function CompanionSettings({
       setBusy(false);
     }
   };
+
+  const clothingEntries = Object.entries(caps?.clothing ?? {});
+
   return (
     <main className="companion-settings">
       <section className="companion-settings-preview">
@@ -63,9 +92,9 @@ export function CompanionSettings({
       </section>
       <section className="companion-settings-panel">
         <header>
-          <span className="companion-eyebrow">YOUR COMPANION</span>
+          <span className="companion-eyebrow">YOUR 2D COMPANION</span>
           <h1>管家设置</h1>
-          <p>一位管家，她的每一种神态。</p>
+          <p>WebGL2 分层驱动，头发与衣物实时物理摆动。</p>
         </header>
         <nav className="companion-tabs" aria-label="管家设置分类">
           {["形象", "表情", "动作", "语音"].map((t) => (
@@ -78,175 +107,89 @@ export function CompanionSettings({
           {tab === "形象" && (
             <>
               <label>
-                形象版本
+                2D 角色包
                 <select
-                  value={value.variant}
-                  onChange={(e) =>
-                    patch({
-                      variant: e.target
-                        .value as CompanionPreferences["variant"],
-                    })
-                  }
+                  value={value.characterId}
+                  onChange={(e) => patch({ characterId: e.target.value })}
                 >
-                  {catalog.variants.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
+                  {characters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.id})
                     </option>
                   ))}
                 </select>
               </label>
-              <h2>服装部件</h2>
+              <h2>服装图层</h2>
               <div className="companion-options">
-                {catalog.costumes.map((c) => (
-                  <label key={c.id}>
-                    <input
-                      type="checkbox"
-                      disabled={!caps?.clothing[c.id]?.available}
-                      checked={value.clothing[c.id] ?? true}
-                      onChange={(e) =>
-                        patch({
-                          clothing: {
-                            ...value.clothing,
-                            [c.id]: e.target.checked,
-                          },
-                        })
-                      }
-                    />
-                    {c.label}
-                  </label>
-                ))}
+                {clothingEntries.length ? (
+                  clothingEntries.map(([id, item]) => (
+                    <label key={id}>
+                      <input
+                        type="checkbox"
+                        checked={value.clothing[id] ?? item.visible}
+                        onChange={(e) =>
+                          patch({
+                            clothing: {
+                              ...value.clothing,
+                              [id]: e.target.checked,
+                            },
+                          })
+                        }
+                      />
+                      {item.label}
+                    </label>
+                  ))
+                ) : (
+                  <p className="companion-muted">当前角色包没有可切换的独立服装图层。</p>
+                )}
               </div>
-              <h2>发型</h2>
-              {catalog.hair.map((h) => (
-                <label className="companion-slider" key={h.id}>
-                  {h.label}
+              <h2>物理动效</h2>
+              <div className="companion-options">
+                <label>
                   <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step=".01"
-                    value={value.hair[h.id] ?? 0}
-                    onChange={(e) =>
-                      patch({
-                        hair: { ...value.hair, [h.id]: Number(e.target.value) },
-                      })
-                    }
+                    type="checkbox"
+                    checked={value.physicsEnabled}
+                    onChange={(e) => patch({ physicsEnabled: e.target.checked })}
                   />
+                  启用头发与衣物多摆物理（{caps?.physicsChains ?? 0} 条物理链）
                 </label>
-              ))}
+              </div>
             </>
           )}
           {tab === "表情" && (
             <>
               <p className="companion-muted">
-                表情仅在这里预览，首页由管家结合语义表达。
+                表情仅在这里预览，首页由管家结合对话语义自动触发。
               </p>
-              <input
-                aria-label="搜索表情或形变"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索表情或原始形变"
-              />
-              {[
-                { id: "preset", label: "基础情绪" },
-                { id: "visemes", label: "五元音口型" },
-                { id: "gaze", label: "眨眼与视线" },
-                ...catalog.groups,
-              ].map((group) => {
-                const entries = caps?.expressions.filter(
-                  (c) =>
-                    c.group === group.id &&
-                    c.available &&
-                    c.label.includes(search),
-                );
-                return entries?.length ? (
-                  <section key={group.id}>
-                    <h2>{group.label}</h2>
-                    <div className="companion-expression-grid">
-                      {entries.map((c) => (
-                        <button
-                          key={c.id}
-                          onClick={() =>
-                            avatar.current?.setExpression(c.id, 1, 8)
-                          }
-                        >
-                          {c.label}
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                ) : null;
-              })}
-              <details>
-                <summary>
-                  {caps?.expressions.filter((c) => !c.available).length ?? 0}{" "}
-                  项未启用及原因
-                </summary>
-                {caps?.expressions
-                  .filter((c) => !c.available && c.label.includes(search))
-                  .map((c) => (
-                    <p className="companion-muted" key={c.id}>
-                      {c.label}：{c.reason}
-                    </p>
-                  ))}
-              </details>
-              <button
-                onClick={() => {
-                  avatar.current?.reset();
-                  setValue((v) => ({ ...v, raw: {} }));
-                }}
-              >
-                恢复中性
-              </button>
-              <details>
-                <summary>高级形变 · {caps?.raw.length ?? 0} 项</summary>
-                {caps?.raw
-                  .filter((s) => s.name.includes(search))
-                  .map((s) => (
-                    <label className="companion-slider" key={s.key}>
-                      {s.name}
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step=".01"
-                        value={value.raw[s.key] ?? 0}
-                        onChange={(e) =>
-                          patch({
-                            raw: {
-                              ...value.raw,
-                              [s.key]: Number(e.target.value),
-                            },
-                          })
-                        }
-                      />
-                    </label>
-                  ))}
-              </details>
+              <div className="companion-expression-grid">
+                {(caps?.expressions ?? []).map((c) => (
+                  <button
+                    key={c.id}
+                    onClick={() => avatar.current?.setExpression(c.id, 0.8, 6)}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <button onClick={() => avatar.current?.reset()}>恢复中性</button>
             </>
           )}
           {tab === "动作" && (
             <>
               <div className="companion-expression-grid">
-                {[
-                  { id: "idle", name: "自然待机" },
-                  { id: "wave", name: "挥手" },
-                  { id: "stand", name: "站立" },
-                ].map((m) => (
+                {MOTION_ITEMS.filter(
+                  (m) => !caps?.motions.length || caps.motions.includes(m.id),
+                ).map((m) => (
                   <button
                     key={m.id}
-                    onClick={() =>
-                      avatar.current?.playMotion(
-                        m.id as "idle" | "wave" | "stand",
-                      )
-                    }
+                    onClick={() => avatar.current?.playMotion(m.id)}
                   >
                     {m.name}
                   </button>
                 ))}
               </div>
               <p className="companion-muted">
-                这些是额外适配的动作。原包没有内置全身动作；挥手结束后会回到待机。
+                动作会自动耦合触发头发与裙摆的二次物理摆动；结束后平滑回到自然待机。
               </p>
               <button onClick={() => avatar.current?.stopMotion()}>
                 停止动作
@@ -327,7 +270,7 @@ export function CompanionSettings({
               {busy ? "保存中…" : "保存设置"}
             </button>
           </div>
-          <small>Shayna ©まつりば · 私有本地展示</small>
+          <small>Blueprint Puppet 2D · MIT 零 SDK WebGL2 引擎</small>
         </footer>
       </section>
     </main>
