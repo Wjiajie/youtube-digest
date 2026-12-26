@@ -4,6 +4,39 @@ import {
   recordProgressEvidenceSchema,
 } from "@blueprint/domain";
 
+export type VoiceOption = {
+  id: string;
+  label: string;
+  gender?: "female" | "male";
+  tag?: string;
+  note?: string;
+};
+
+export const GEMINI_VOICES: VoiceOption[] = [
+  { id: "Sulafat", label: "Sulafat · 温润亲切女声", gender: "female", tag: "女声 · 推荐", note: "温暖柔和，适合日常陪伴" },
+  { id: "Leda", label: "Leda · 青春活力女声", gender: "female", tag: "女声 · 明快", note: "清甜有活力，语气轻盈" },
+  { id: "zh-cn-techagent-1", label: "上海女生 · 原生普通话", gender: "female", tag: "女声 · 中文", note: "清晰礼貌，原生普通话口音" },
+  { id: "Achernar", label: "Achernar · 轻柔舒缓女声", gender: "female", tag: "女声 · 轻柔", note: "安静细腻，适合专注时交谈" },
+  { id: "Zephyr", label: "Zephyr · 清亮明朗女声", gender: "female", tag: "女声 · 明朗", note: "积极清脆，节奏利落" },
+  { id: "Aoede", label: "Aoede · 自然舒展女声", gender: "female", tag: "女声 · 自然", note: "轻松松弛，像聊天伙伴" },
+  { id: "Vindemiatrix", label: "Vindemiatrix · 温柔沉静女声", gender: "female", tag: "女声 · 温柔", note: "平和温柔，语速从容" },
+  { id: "Puck", label: "Puck · 活力轻松男声", gender: "male", tag: "男声 · 轻快", note: "富有朝气，友好自然" },
+  { id: "Charon", label: "Charon · 沉稳低沉男声", gender: "male", tag: "男声 · 沉稳", note: "低沉克制，适合讲解" },
+];
+
+export const VOLC_VOICES: VoiceOption[] = [
+  { id: "zh_female_vv_jupiter_bigtts", label: "Vivi · 女声", gender: "female", tag: "女声 · 推荐" },
+  { id: "zh_female_xiaohe_jupiter_bigtts", label: "小何 · 女声", gender: "female", tag: "女声 · 温和" },
+  { id: "zh_male_yunzhou_jupiter_bigtts", label: "云舟 · 男声", gender: "male", tag: "男声 · 沉稳" },
+  { id: "zh_male_xiaotian_jupiter_bigtts", label: "小天 · 男声", gender: "male", tag: "男声 · 轻快" },
+];
+
+export function listVoicesForProvider(
+  provider: "gemini-live" | "volcengine",
+): VoiceOption[] {
+  return provider === "gemini-live" ? GEMINI_VOICES : VOLC_VOICES;
+}
+
 export const appearanceSchema = z.object({
   characterId: z
     .string()
@@ -14,13 +47,12 @@ export const appearanceSchema = z.object({
   clothing: z.record(z.string().max(100), z.boolean()).default({}),
   physicsEnabled: z.boolean().default(true),
   voice: z
-    .enum([
-      "zh_female_vv_jupiter_bigtts",
-      "zh_female_xiaohe_jupiter_bigtts",
-      "zh_male_yunzhou_jupiter_bigtts",
-      "zh_male_xiaotian_jupiter_bigtts",
-    ])
-    .default("zh_female_vv_jupiter_bigtts"),
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .regex(/^[a-zA-Z0-9._-]+$/)
+    .default("Sulafat"),
   volume: z.number().min(0).max(1).default(0.8),
 });
 export type CompanionPreferences = z.infer<typeof appearanceSchema>;
@@ -34,7 +66,7 @@ export const avatarCueSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("motion"),
-    id: z.enum(["idle", "wave", "stand"]),
+    id: z.enum(["idle", "wave", "stand", "nod", "think"]),
   }),
 ]);
 export type AvatarCue = z.infer<typeof avatarCueSchema>;

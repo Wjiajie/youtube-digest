@@ -9,7 +9,7 @@ export default async function CompanionSettingsPage() {
   if (!identity.ok) {
     if (identity.code === "unavailable")
       return <AuthUnavailable retryPath="/settings/companion" />;
-    redirect("/preview");
+    redirect("/login");
   }
   try {
     const saved = await preferences(

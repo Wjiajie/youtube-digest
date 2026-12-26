@@ -6,6 +6,14 @@ import {
   type ParameterMap,
 } from "./schema.ts";
 
+export type VoicePhase =
+  | "idle"
+  | "connecting"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "reconnecting";
+
 interface ExpressionPreset {
   eyeSmile: number;
   eyeOpenScale: number;
@@ -99,8 +107,28 @@ export class PuppetAnimator {
   private motionTime = 0;
   private turn = 0;
 
+  private voicePhase: VoicePhase = "idle";
+  private listeningLevel = 0;
+  private speakingWeight = 0;
+  private listeningWeight = 0;
+  private thinkingWeight = 0;
+  private prevLipOpen = 0;
+  private speechAccent = 0;
+  private speechEnergy = 0;
+  private listenNodEnv = 0;
+
   private readonly lipSync = new LipSyncDriver();
   private params: ParameterMap = createDefaultParameters();
+
+  setVoicePhase(phase: VoicePhase): void {
+    this.voicePhase = phase;
+  }
+
+  setListeningLevel(level: number): void {
+    this.listeningLevel = Number.isFinite(level)
+      ? Math.max(0, Math.min(1, level))
+      : 0;
+  }
 
   setTurn(turn: number): void {
     this.turn = turn;
@@ -160,6 +188,15 @@ export class PuppetAnimator {
     this.currentExpressionWeight = 0;
     this.activeMotion = "idle";
     this.motionTime = 0;
+    this.voicePhase = "idle";
+    this.listeningLevel = 0;
+    this.speakingWeight = 0;
+    this.listeningWeight = 0;
+    this.thinkingWeight = 0;
+    this.prevLipOpen = 0;
+    this.speechAccent = 0;
+    this.speechEnergy = 0;
+    this.listenNodEnv = 0;
     this.lipSync.reset();
     this.params = createDefaultParameters();
   }
@@ -211,16 +248,29 @@ export class PuppetAnimator {
     const idleHeadRoll = reduced ? 0 : Math.sin(this.elapsed * 0.48 + 1.2) * 0.05;
 
     // 4. Gaze tracking (pointer or gentle ambient saccade)
+    const phaseBlend = 1 - Math.exp(-dt * 6);
+    const isThinking =
+      this.voicePhase === "thinking" ||
+      this.voicePhase === "connecting" ||
+      this.voicePhase === "reconnecting";
+    this.speakingWeight += ((this.voicePhase === "speaking" ? 1 : 0) - this.speakingWeight) * phaseBlend;
+    this.listeningWeight += ((this.voicePhase === "listening" ? 1 : 0) - this.listeningWeight) * phaseBlend;
+    this.thinkingWeight += ((isThinking ? 1 : 0) - this.thinkingWeight) * phaseBlend;
+
     const targetGazeX = this.pointerActive
       ? this.pointerX * 0.75
       : reduced
         ? 0
-        : Math.sin(this.elapsed * 0.43) * 0.2;
+        : isThinking
+          ? 0.24
+          : Math.sin(this.elapsed * 0.43) * 0.2;
     const targetGazeY = this.pointerActive
       ? this.pointerY * 0.6
       : reduced
         ? 0
-        : Math.sin(this.elapsed * 0.31 + 1) * 0.12;
+        : isThinking
+          ? 0.18
+          : Math.sin(this.elapsed * 0.31 + 1) * 0.12;
     const gazeLerp = 1 - Math.exp(-dt * 7);
     this.gazeX += (targetGazeX - this.gazeX) * gazeLerp;
     this.gazeY += (targetGazeY - this.gazeY) * gazeLerp;
@@ -245,8 +295,8 @@ export class PuppetAnimator {
           const envelope = Math.sin(Math.min(1, p * 4) * (Math.PI / 2)) *
             Math.sin(Math.min(1, (1 - p) * 4) * (Math.PI / 2));
           armWaveR = envelope * (0.72 + Math.sin(this.motionTime * 9.5) * 0.28);
-          motionHeadRoll = envelope * 0.14;
-          motionSway = envelope * Math.sin(this.motionTime * 4.5) * 0.18;
+          motionHeadRoll = envelope * 0.24;
+          motionSway = envelope * Math.sin(this.motionTime * 4.5) * 0.34;
         }
       } else if (this.activeMotion === "nod") {
         const dur = 1.2;
@@ -255,7 +305,7 @@ export class PuppetAnimator {
           this.motionTime = 0;
         } else {
           const p = this.motionTime / dur;
-          nodOffset = Math.sin(p * Math.PI * 2) * Math.sin(p * Math.PI) * 0.45;
+          nodOffset = Math.sin(p * Math.PI * 2) * Math.sin(p * Math.PI) * 0.68;
         }
       } else if (this.activeMotion === "think") {
         const dur = 3.2;
@@ -266,8 +316,8 @@ export class PuppetAnimator {
           const p = this.motionTime / dur;
           const env = Math.sin(p * Math.PI);
           thinkPose = env;
-          motionHeadRoll = env * -0.22;
-          motionHeadYaw = env * 0.18;
+          motionHeadRoll = env * -0.32;
+          motionHeadYaw = env * 0.28;
           armWaveL = env * 0.35;
         }
       } else if (this.activeMotion === "stand") {
@@ -276,8 +326,83 @@ export class PuppetAnimator {
       }
     }
 
-    // 6. LipSync
+    // 6. LipSync & speech-reactive choreography
     const lip = this.lipSync.step(dt);
+    const lipDelta = lip.mouthOpen - this.prevLipOpen;
+    this.prevLipOpen = lip.mouthOpen;
+    if (lipDelta > 0.06) {
+      this.speechAccent = Math.min(1, this.speechAccent + lipDelta * 2.1);
+    }
+    this.speechAccent *= Math.exp(-dt * 5.5);
+    this.speechEnergy += (lip.mouthOpen - this.speechEnergy) * (1 - Math.exp(-dt * 8));
+
+    if (this.listeningLevel > 0.28 && this.listeningWeight > 0.3) {
+      this.listenNodEnv = Math.min(1, this.listenNodEnv + dt * 4.5);
+    } else {
+      this.listenNodEnv *= Math.exp(-dt * 3.5);
+    }
+
+    let speechYaw = 0;
+    let speechRoll = 0;
+    let speechPitch = 0;
+    let speechSway = 0;
+    let speechBrow = 0;
+    let speechEyeSmile = 0;
+    let speechSmileForm = 0;
+    let syllableForm = 0;
+    let thinkRoll = 0;
+    let thinkYaw = 0;
+    let thinkPitch = 0;
+    let thinkBrowL = 0;
+    let thinkBrowR = 0;
+    let listenRoll = 0;
+    let listenPitch = 0;
+    let listenEyeSmile = 0;
+
+    if (!reduced) {
+      if (this.speakingWeight > 0.001) {
+        speechYaw =
+          Math.sin(this.elapsed * 1.55) *
+          0.36 *
+          this.speakingWeight *
+          (0.35 + this.speechEnergy * 0.95);
+        speechRoll =
+          Math.sin(this.elapsed * 2.15 + 0.7) *
+          0.3 *
+          this.speakingWeight *
+          (0.4 + this.speechEnergy * 0.9);
+        speechPitch =
+          (-this.speechAccent * 0.48 +
+            Math.sin(this.elapsed * 3.1 + 0.2) * 0.16 * this.speechEnergy) *
+          this.speakingWeight;
+        speechSway =
+          Math.sin(this.elapsed * 1.2 + 0.3) *
+          0.34 *
+          this.speakingWeight *
+          (0.35 + this.speechEnergy * 0.85);
+        speechBrow = (0.14 + this.speechAccent * 0.38) * this.speakingWeight;
+        speechEyeSmile =
+          (0.3 + this.speechEnergy * 0.22) *
+          this.speakingWeight *
+          (1 - ew * 0.7);
+        speechSmileForm = 0.24 * this.speakingWeight * (1 - ew * 0.7);
+      }
+      if (this.thinkingWeight > 0.001) {
+        thinkRoll = -0.28 * this.thinkingWeight;
+        thinkYaw = 0.22 * this.thinkingWeight;
+        thinkPitch = 0.08 * this.thinkingWeight;
+        thinkBrowL = 0.2 * this.thinkingWeight;
+        thinkBrowR = -0.06 * this.thinkingWeight;
+      }
+      if (this.listeningWeight > 0.001) {
+        listenRoll = 0.12 * this.listeningWeight;
+        listenPitch = (0.06 - this.listenNodEnv * 0.22) * this.listeningWeight;
+        listenEyeSmile = 0.14 * this.listeningWeight;
+      }
+      if (lip.mouthOpen > 0.05) {
+        syllableForm = Math.sin(this.elapsed * 9.6) * 0.32 * lip.mouthOpen;
+      }
+    }
 
     // 7. Combine into unified ParameterMap
     const eyeOpenBase = 1 + (preset.eyeOpenScale - 1) * ew;
@@ -285,27 +410,51 @@ export class PuppetAnimator {
 
     this.params = {
       headYaw: clampSigned(
-        idleHeadYaw + this.gazeX * 0.32 + motionHeadYaw,
+        idleHeadYaw + this.gazeX * 0.32 + motionHeadYaw + speechYaw + thinkYaw,
       ),
       headPitch: clampSigned(
-        idleHeadPitch + this.gazeY * 0.22 + preset.headPitch * ew - nodOffset,
+        idleHeadPitch +
+          this.gazeY * 0.22 +
+          preset.headPitch * ew -
+          nodOffset +
+          speechPitch +
+          thinkPitch +
+          listenPitch,
       ),
       headRoll: clampSigned(
-        idleHeadRoll + preset.headRoll * ew + motionHeadRoll,
+        idleHeadRoll +
+          preset.headRoll * ew +
+          motionHeadRoll +
+          speechRoll +
+          thinkRoll +
+          listenRoll,
       ),
-      bodySwayX: clampSigned(idleSwayX + motionSway + this.gazeX * 0.08),
+      bodySwayX: clampSigned(
+        idleSwayX + motionSway + speechSway + this.gazeX * 0.08,
+      ),
       bodyBreath: breath,
       eyeOpenL: eyeOpen,
       eyeOpenR: eyeOpen,
-      eyeSmileL: preset.eyeSmile * ew,
-      eyeSmileR: preset.eyeSmile * ew,
+      eyeSmileL: Math.min(
+        1,
+        preset.eyeSmile * ew + speechEyeSmile + listenEyeSmile,
+      ),
+      eyeSmileR: Math.min(
+        1,
+        preset.eyeSmile * ew + speechEyeSmile + listenEyeSmile,
+      ),
       eyeGazeX: this.gazeX,
       eyeGazeY: this.gazeY,
-      browY_L: preset.browY * ew,
-      browY_R: preset.browY * ew,
+      browY_L: clampSigned(preset.browY * ew + speechBrow + thinkBrowL),
+      browY_R: clampSigned(preset.browY * ew + speechBrow + thinkBrowR),
       browAngle: preset.browAngle * ew,
       mouthOpen: lip.mouthOpen,
-      mouthForm: clampSigned(preset.mouthForm * ew + lip.mouthForm * 0.65),
+      mouthForm: clampSigned(
+        preset.mouthForm * ew +
+          lip.mouthForm * 0.65 +
+          speechSmileForm +
+          syllableForm,
+      ),
       vowelA: lip.vowels.aa,
       vowelI: lip.vowels.ih,
       vowelU: lip.vowels.ou,

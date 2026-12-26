@@ -17,7 +17,7 @@ import type { AvatarController } from "./puppet-2d-controller";
 import type { AvatarCapabilitiesSnapshot } from "@/lib/companion/avatar-capabilities";
 import "./companion.css";
 
-function Icon({ name }: { name: "mic" | "send" | "menu" | "stop" }) {
+function Icon({ name }: { name: "mic" | "send" | "menu" | "stop" | "keyboard" }) {
   const paths = {
     mic: (
       <>
@@ -28,19 +28,27 @@ function Icon({ name }: { name: "mic" | "send" | "menu" | "stop" }) {
     send: <path d="m5 12 7-7 7 7M12 5v15" />,
     menu: (
       <>
-        <circle cx="5" cy="12" r="1" />
-        <circle cx="12" cy="12" r="1" />
-        <circle cx="19" cy="12" r="1" />
+        <circle cx="5" cy="12" r="1.15" fill="currentColor" stroke="none" />
+        <circle cx="12" cy="12" r="1.15" fill="currentColor" stroke="none" />
+        <circle cx="19" cy="12" r="1.15" fill="currentColor" stroke="none" />
       </>
     ),
-    stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
+    stop: <rect x="6.5" y="6.5" width="11" height="11" rx="2.5" />,
+    keyboard: (
+      <>
+        <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" />
+        <path d="M6.5 9.5h1M10 9.5h1M13.5 9.5h1M17 9.5h.5M7 13h10" strokeLinecap="round" />
+      </>
+    ),
   };
   return (
     <svg
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.6"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
       aria-hidden="true"
     >
       {paths[name]}
@@ -50,10 +58,10 @@ function Icon({ name }: { name: "mic" | "send" | "menu" | "stop" }) {
 const phaseText = {
   idle: "把想法说给我听",
   connecting: "正在连接语音…",
-  listening: "我在听，随时可以说话",
-  thinking: "正在想一想…",
-  speaking: "正在回应，你可以直接打断",
-  reconnecting: "正在恢复语音连接…",
+  listening: "我在听，随时说话",
+  thinking: "正在思考…",
+  speaking: "正在回应，可直接说话打断",
+  reconnecting: "正在恢复连接…",
 };
 
 export function ActionCard({
@@ -178,15 +186,27 @@ export function CompanionHome({
   const avatar = useRef<AvatarController | undefined>(undefined),
     runtime = useRef<CompanionRuntime | undefined>(undefined),
     avatarCapabilities = useRef<AvatarCapabilitiesSnapshot | null>(null),
-    prefs = useRef<CompanionPreferences>(defaultPreferences);
+    prefs = useRef<CompanionPreferences>(defaultPreferences),
+    inputRef = useRef<HTMLTextAreaElement>(null),
+    menuWrapRef = useRef<HTMLDivElement>(null);
   const [value, setValue] = useState(defaultPreferences),
     [state, setState] = useState<CompanionState>(),
     [text, setText] = useState(""),
+    [composerOpen, setComposerOpen] = useState(false),
     [menu, setMenu] = useState(false),
     [history, setHistory] = useState(false),
     [deletePrompt, setDeletePrompt] = useState(false),
     [older, setOlder] = useState<Message[]>([]),
     [historyError, setHistoryError] = useState("");
+  const phase = state?.phase ?? "idle";
+  const voiceActive =
+    !!state?.voice || phase === "connecting" || phase === "reconnecting";
+  const voiceEnergy =
+    phase === "speaking"
+      ? (state?.outputLevel ?? 0)
+      : phase === "listening"
+        ? (state?.micLevel ?? 0)
+        : 0;
   useEffect(() => {
     const controller = new CompanionRuntime(
       setState,
@@ -212,6 +232,27 @@ export function CompanionHome({
       runtime.current = undefined;
     };
   }, []);
+  useEffect(() => {
+    avatar.current?.setVoicePhase?.(phase);
+  }, [phase]);
+  useEffect(() => {
+    avatar.current?.setListeningLevel?.(
+      phase === "listening" ? (state?.micLevel ?? 0) : 0,
+    );
+  }, [phase, state?.micLevel]);
+  useEffect(() => {
+    if (composerOpen) inputRef.current?.focus();
+  }, [composerOpen]);
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setMenu(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [menu]);
   useEffect(() => {
     if (!state?.actions.some((a) => a.kind === "planning")) return;
     const timer = setInterval(() => {
@@ -264,14 +305,29 @@ export function CompanionHome({
   const action =
     state?.actions.find((a) => a.kind !== "planning") ?? state?.actions[0];
   return (
-    <main className="companion-home" data-testid="companion-home">
+    <main className="companion-home" data-testid="companion-home" data-phase={phase}>
       <h1 className="companion-input-label">蓝图 · 虚拟管家</h1>
-      <AvatarStage ref={avatar} value={value} onAgentCapabilities={(caps) => {
-        avatarCapabilities.current = caps;
-        runtime.current?.setAvatarCapabilities(caps);
-      }} />
+      <AvatarStage
+        ref={avatar}
+        value={value}
+        framing="portrait"
+        onCapabilities={() => {
+          avatar.current?.setVoicePhase?.(phase);
+          avatar.current?.setListeningLevel?.(
+            phase === "listening" ? (state?.micLevel ?? 0) : 0,
+          );
+        }}
+        onAgentCapabilities={(caps) => {
+          avatarCapabilities.current = caps;
+          runtime.current?.setAvatarCapabilities(caps);
+        }}
+      />
       <div className="companion-aura" aria-hidden="true" />
-      <div className="companion-interaction" inert={history ? true : undefined}>
+      <div
+        className="companion-interaction"
+        inert={history ? true : undefined}
+        style={{ "--voice-energy": voiceEnergy.toFixed(3) } as React.CSSProperties}
+      >
         {preview && (
           <p className="companion-preview-note">
             本地界面预览 · 真实会话需要登录并配置服务
@@ -292,94 +348,49 @@ export function CompanionHome({
         )}
         {state?.error && (
           <div className="companion-error" role="alert">
-            {state.error}
+            <span aria-hidden="true">!</span>
+            <span>{state.error}</span>
             <button onClick={() => void runtime.current?.refresh(true)}>
               重新连接
             </button>
           </div>
         )}
-        <form
-          className={`companion-composer ${state?.voice ? "is-listening" : ""}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          <label className="companion-input-label" htmlFor="companion-input">
-            和管家对话
-          </label>
-          <textarea
-            id="companion-input"
-            rows={1}
-            value={text}
-            maxLength={8000}
-            placeholder={state?.voice ? "也可以在这里输入…" : "说说你想做的事…"}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                submit();
-              }
+        {composerOpen && (
+          <form
+            className={`companion-composer ${state?.voice ? "is-listening" : ""}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit();
             }}
-          />
-          <div className="companion-input-tools">
-            <div className="companion-menu-wrap">
-              <button
-                type="button"
-                className="companion-icon-button"
-                aria-label="打开菜单"
-                aria-expanded={menu}
-                onClick={() => setMenu(!menu)}
-              >
-                <Icon name="menu" />
-              </button>
-              {menu && (
-                <nav className="companion-menu" aria-label="蓝图导航">
-                  <Link href="/settings/companion">管家设置</Link>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHistory(true);
-                      setMenu(false);
-                    }}
-                  >
-                    对话记录
-                  </button>
-                  <Link href="/paths">全部目标</Link>
-                  <Link href="/progress">成长档案</Link>
-                  {local ? (
-                    <small>本机存储 · 不同步云端</small>
-                  ) : (
-                    <Link href="/settings/connections">扩展连接</Link>
-                  )}
-                </nav>
-              )}
-            </div>
-            <span className="companion-sr-only" role="status">
-              {phaseText[state?.phase ?? "idle"]}
-            </span>
-            <button
-              type="button"
-              className={`companion-icon-button companion-mic ${state?.voice ? "active" : ""}`}
-              aria-label={
-                state?.voice || state?.phase === "connecting"
-                  ? "关闭语音"
-                  : "开启连续语音"
-              }
-              aria-pressed={state?.voice ?? false}
-              onClick={() =>
-                state?.voice || state?.phase === "connecting"
-                  ? runtime.current?.stopVoice()
-                  : void runtime.current?.startVoice()
-              }
-            >
-              <Icon name="mic" />
-            </button>
-            {state?.busy || state?.phase === "speaking" ? (
+          >
+            <label className="companion-input-label" htmlFor="companion-input">
+              和管家对话
+            </label>
+            <textarea
+              ref={inputRef}
+              id="companion-input"
+              rows={1}
+              value={text}
+              maxLength={8000}
+              placeholder={state?.voice ? "也可以在这里输入…" : "输入文字消息…"}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !text.trim()) {
+                  e.preventDefault();
+                  setComposerOpen(false);
+                  return;
+                }
+                if (
+                  e.key === "Enter" &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+            />
+            {state?.busy || phase === "speaking" ? (
               <button
                 type="button"
                 className="companion-icon-button companion-send"
@@ -398,8 +409,111 @@ export function CompanionHome({
                 <Icon name="send" />
               </button>
             )}
+          </form>
+        )}
+        <span className="companion-sr-only" role="status">
+          {phaseText[phase]}
+        </span>
+        <div className="companion-voice-dock">
+          <div className="companion-menu-wrap" ref={menuWrapRef}>
+            <button
+              type="button"
+              className="companion-dock-btn"
+              aria-label="打开菜单"
+              aria-expanded={menu}
+              onClick={() => setMenu((v) => !v)}
+            >
+              <Icon name="menu" />
+            </button>
+            {menu && (
+              <nav className="companion-menu" aria-label="蓝图导航">
+                <Link href="/settings/companion">管家设置</Link>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistory(true);
+                    setMenu(false);
+                  }}
+                >
+                  对话记录
+                </button>
+                <Link href="/paths">全部目标</Link>
+                <Link href="/progress">成长档案</Link>
+                {local ? (
+                  <small className="companion-menu-note">本机存储</small>
+                ) : (
+                  <Link href="/settings/connections">扩展连接</Link>
+                )}
+              </nav>
+            )}
           </div>
-        </form>
+          <button
+            type="button"
+            className={`companion-voice-orb is-${phase} ${voiceActive ? "is-active" : ""}`}
+            aria-label={voiceActive ? "关闭语音" : "开启连续语音"}
+            aria-pressed={state?.voice ?? false}
+            onClick={() =>
+              voiceActive
+                ? runtime.current?.stopVoice()
+                : void runtime.current?.startVoice()
+            }
+          >
+            <span className="companion-orb-ring" aria-hidden="true" />
+            {phase === "listening" || phase === "speaking" ? (
+              <span className="companion-orb-wave" aria-hidden="true">
+                {[0.42, 0.78, 1, 0.72, 0.45].map((w, i) => (
+                  <i
+                    key={i}
+                    style={{
+                      transform: `scaleY(${Math.max(0.24, Math.min(1, 0.24 + voiceEnergy * w * 0.9))})`,
+                    }}
+                  />
+                ))}
+              </span>
+            ) : phase === "thinking" ||
+              phase === "connecting" ||
+              phase === "reconnecting" ? (
+              <span className="companion-orb-spinner" aria-hidden="true" />
+            ) : (
+              <Icon name="mic" />
+            )}
+          </button>
+          <div className="companion-dock-right">
+            {(state?.busy || phase === "speaking") && !composerOpen && (
+              <button
+                type="button"
+                className="companion-dock-btn companion-dock-stop"
+                aria-label="打断回复"
+                onClick={() => runtime.current?.interrupt()}
+              >
+                <Icon name="stop" />
+              </button>
+            )}
+            <button
+              type="button"
+              className={`companion-dock-btn ${composerOpen ? "is-open" : ""}`}
+              aria-label={composerOpen ? "收起文字输入" : "打开文字输入"}
+              aria-expanded={composerOpen}
+              onClick={() => setComposerOpen((v) => !v)}
+            >
+              <Icon name="keyboard" />
+            </button>
+          </div>
+        </div>
+        <div className="companion-voice-caption">
+          <span>{phase === "idle" ? "轻触开始对话" : phaseText[phase]}</span>
+          {state?.voice && state.micLabel && (
+            <span className="companion-mic-label" title={state.micLabel}>
+              {state.micLabel}
+            </span>
+          )}
+          {state?.micSilent && (
+            <span className="companion-mic-warn">
+              <span aria-hidden="true">!</span> 未检测到声音，请检查或前往
+              <Link href="/settings/companion">设置页</Link>测试麦克风
+            </span>
+          )}
+        </div>
       </div>
       {history && (
         <div className="companion-modal-backdrop">

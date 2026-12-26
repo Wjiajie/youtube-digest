@@ -61,7 +61,7 @@ export function avatarControlSchema(snapshot: AvatarCapabilitiesSnapshot) {
   });
 }
 export const performanceExpressions = ["neutral", "happy", "relaxed", "sad", "surprised", "angry"] as const;
-export const performanceMotions = ["idle", "wave", "stand"] as const;
+export const performanceMotions = ["idle", "wave", "stand", "nod", "think"] as const;
 export const performanceExpressionWeight = 0.45;
 export const performanceExpressionDuration = 4;
 export const performanceChoiceSchema = z.object({
@@ -101,7 +101,7 @@ export function performProviderTool(snapshot: AvatarCapabilitiesSnapshot | null)
   if (!performanceAvailable(snapshot)) return [];
   return [{
     type: "function" as const, name: "perform",
-    description: "每次回复前调用一次，为本轮选择表情和动作。表情只能是 neutral、happy、relaxed、sad、surprised、angry；动作只能是 idle、wave、stand。平常交谈用 relaxed 与 idle。用户分享进展或高兴时用 happy。安慰、倾听时用 relaxed。意外用 surprised。受挫用 sad，明显生气用 angry。只有问候、告别或用户明确要求挥手、鼓励时用 wave，其余用 idle。不要在这里改服装、头发或形变。调用后继续用中文回复，不要描述舞台动作。",
+    description: "每次回复前调用一次，为本轮选择表情和动作。表情只能是 neutral、happy、relaxed、sad、surprised、angry；动作只能是 idle、wave、stand、nod、think。平常交谈用 relaxed 与 idle 或 nod。用户分享进展或高兴时用 happy。安慰、倾听或确认时用 relaxed 与 nod。查询或思考中用 neutral 与 think。意外用 surprised。受挫用 sad，明显生气用 angry。只有问候、告别或用户明确要求挥手、鼓励时用 wave。不要在这里改服装、头发或形变。调用后继续用中文回复，不要描述舞台动作。",
     parameters: z.toJSONSchema(performanceChoiceSchema, { target: "draft-7" }),
   }];
 }

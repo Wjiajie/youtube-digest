@@ -210,10 +210,10 @@ export function applyMouthWarp(
       const u = col / 3 - 0.5;
       const idx = (row * 4 + col) * 2;
       // Vertical opening scales around vertical center
-      const vScale = 0.35 + Math.max(0, open) * 0.95;
-      cage[idx + 1] = 0.5 + v * vScale - Math.abs(u) * form * 0.16;
+      const vScale = 0.26 + Math.max(0, open) * 1.18;
+      cage[idx + 1] = 0.5 + v * vScale - Math.abs(u) * form * 0.22;
       // Slight horizontal pinch when forming 'O'/'U', widen on smile
-      const hScale = 1 + form * 0.14 - Math.max(0, open) * 0.08;
+      const hScale = 1 + form * 0.22 - Math.max(0, open) * 0.1;
       cage[idx] = 0.5 + u * hScale;
     }
   }
@@ -237,7 +237,7 @@ export function applyEyeSquash(
       let nextY = closedY + (restY - closedY) * clamped;
       // Happy smile lifts lower lid upward slightly
       if (v > 0.5 && smile > 0) {
-        nextY -= smile * (v - 0.5) * 0.25 * (1 - Math.abs(u));
+        nextY -= smile * (v - 0.5) * 0.36 * (1 - Math.abs(u));
       }
       cage[idx + 1] = nextY;
     }

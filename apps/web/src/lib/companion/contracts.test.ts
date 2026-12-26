@@ -19,9 +19,15 @@ describe("companion command boundaries", () => {
       characterId: "companion-v1",
       clothing: { outer_jacket: false },
       physicsEnabled: true,
-      voice: "zh_female_vv_jupiter_bigtts",
+      voice: "Sulafat",
       volume: 0.65,
     });
+    expect(
+      appearanceSchema.parse({ voice: "zh_female_vv_jupiter_bigtts" }).voice,
+    ).toBe("zh_female_vv_jupiter_bigtts");
+    expect(appearanceSchema.safeParse({ voice: "bad voice!" }).success).toBe(
+      false,
+    );
   });
   it("publishes object-root provider tool schemas", () => {
     for (const schema of Object.values(toolInputs))

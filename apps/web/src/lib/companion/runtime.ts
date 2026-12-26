@@ -26,7 +26,15 @@ export type CompanionState = {
   conversationId: string;
   textConfigured: boolean;
   voiceConfigured: boolean;
+  llmProvider?: "deepseek" | "gemini";
+  llmModel?: string;
+  voiceProvider?: "gemini-live" | "volcengine";
+  micLevel: number;
+  outputLevel: number;
+  micLabel: string;
+  micSilent: boolean;
 };
+export const MIC_DEVICE_STORAGE_KEY = "blueprint.companion.micDeviceId";
 export type VoiceMetric = {
   name:
     | "estimated_utterance_to_audio_ms"
@@ -46,12 +54,17 @@ const initial: CompanionState = {
   conversationId: "",
   textConfigured: false,
   voiceConfigured: false,
+  micLevel: 0,
+  outputLevel: 0,
+  micLabel: "",
+  micSilent: false,
 };
 export const errorText = (code: string) =>
   ({
-    text_not_configured: "文字服务尚未配置，请在本地配置 DeepSeek 凭据。",
+    text_not_configured: "文字服务尚未配置，请在本地配置 Gemini 或 DeepSeek 凭据。",
     voice_not_configured:
-      "语音服务尚未配置，请在本地配置火山凭据并启动语音网关。",
+      "语音服务尚未配置，请在本地配置 Gemini 或火山凭据并启动语音网关。",
+    voice_provider_error: "语音服务返回异常，请稍后重试。",
     version_conflict: "内容已经变化或请求已处理，请刷新后检查当前记录。",
     confirmation_required: "请先查看当前确认卡，再说“确认保存”或点击确认。",
     unauthenticated: "登录已失效，请重新登录。",
@@ -99,6 +112,7 @@ export class CompanionRuntime {
   private attempts = 0;
   private disposed = false;
   private voiceGeneration = 0;
+  private voiceMode: "volcengine" | "live" = "volcengine";
   private textActive = false;
   private voiceCaption = "";
   private voiceTranscript = "";
@@ -111,6 +125,10 @@ export class CompanionRuntime {
   private measurements: VoiceMetric[] = [];
   private avatarCapabilities: AvatarCapabilitiesSnapshot | null = null;
   private performedTurn = -1;
+  private lastMicEmit = 0;
+  private lastOutputEmit = 0;
+  private micHeard = false;
+  private silenceTimer?: ReturnType<typeof setTimeout>;
   constructor(
     private update: (state: CompanionState) => void,
     private cue: (cue: AvatarControl, turn: number) => void,
@@ -145,8 +163,35 @@ export class CompanionRuntime {
   getMetrics() {
     return this.measurements.map((metric) => ({ ...metric }));
   }
+  private syncSilenceWatch(
+    prevPhase: CompanionState["phase"],
+    nextPhase: CompanionState["phase"],
+  ) {
+    if (nextPhase === "listening" && prevPhase !== "listening") {
+      this.micHeard = false;
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = setTimeout(() => {
+        this.silenceTimer = undefined;
+        if (
+          !this.disposed &&
+          this.state.voice &&
+          this.state.phase === "listening" &&
+          !this.micHeard &&
+          !this.state.micSilent
+        ) {
+          this.set({ micSilent: true });
+        }
+      }, 5000);
+    } else if (nextPhase !== "listening" && prevPhase === "listening") {
+      clearTimeout(this.silenceTimer);
+      this.silenceTimer = undefined;
+      this.micHeard = false;
+    }
+  }
   private set(next: Partial<CompanionState>) {
+    const prevPhase = this.state.phase;
     this.state = { ...this.state, ...next };
+    this.syncSilenceWatch(prevPhase, this.state.phase);
     if (!this.disposed) this.update(this.state);
   }
   private send(event: unknown) {
@@ -167,6 +212,9 @@ export class CompanionRuntime {
         conversationId: data.conversationId,
         textConfigured: data.textConfigured,
         voiceConfigured: data.voiceConfigured,
+        llmProvider: data.llmProvider,
+        llmModel: data.llmModel,
+        voiceProvider: data.voiceProvider,
         memory: data.memory,
       });
       this.send({
@@ -192,8 +240,9 @@ export class CompanionRuntime {
       this.gain = this.context.createGain();
       this.analyser = this.context.createAnalyser();
       this.analyser.fftSize = 512;
-      this.gain.connect(this.analyser);
-      this.analyser.connect(this.context.destination);
+      // Pre-fader analysis: keep lip-sync accurate even at low playback volume.
+      this.analyser.connect(this.gain);
+      this.gain.connect(this.context.destination);
     }
     await this.context.resume();
     this.gain!.gain.value = this.preference().volume;
@@ -204,7 +253,19 @@ export class CompanionRuntime {
         this.analyser!.getFloatTimeDomainData(data);
         let power = 0;
         for (const v of data) power += v * v;
-        this.lip(Math.min(1, Math.sqrt(power / data.length) * 7));
+        const rms = Math.sqrt(power / data.length);
+        const lip =
+          rms <= 0.008 ? 0 : Math.min(1, Math.pow((rms - 0.008) / 0.14, 0.7));
+        this.lip(lip);
+        const now = performance.now();
+        if (
+          now - this.lastOutputEmit >= 80 &&
+          (Math.abs(lip - this.state.outputLevel) > 0.02 ||
+            (lip === 0 && this.state.outputLevel !== 0))
+        ) {
+          this.lastOutputEmit = now;
+          this.set({ outputLevel: lip });
+        }
         this.animation = requestAnimationFrame(sample);
       };
       this.animation = requestAnimationFrame(sample);
@@ -221,7 +282,11 @@ export class CompanionRuntime {
     }
     this.sources.clear();
     this.nextAudio = 0;
+    this.lastOutputEmit = 0;
     this.lip(0);
+    if (this.state.outputLevel !== 0) {
+      this.set({ outputLevel: 0 });
+    }
   }
   private playback(audio: string, epoch: number) {
     if (!this.context || this.pendingInterrupt || epoch < this.audioEpoch)
@@ -254,7 +319,7 @@ export class CompanionRuntime {
     }
     const source = this.context.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.gain!);
+    source.connect(this.analyser!);
     this.sources.add(source);
     source.onended = () => {
       this.sources.delete(source);
@@ -321,12 +386,21 @@ export class CompanionRuntime {
       ).json();
       if (this.disposed || generation !== this.voiceGeneration) return;
       await this.audio();
+      let savedDeviceId = "";
+      try {
+        savedDeviceId =
+          globalThis.localStorage?.getItem(MIC_DEVICE_STORAGE_KEY)?.trim() ?? "";
+      } catch {
+        savedDeviceId = "";
+      }
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        ...(savedDeviceId ? { deviceId: { ideal: savedDeviceId } } : {}),
+      };
       const media = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+        audio: audioConstraints,
         video: false,
       });
       if (this.disposed || generation !== this.voiceGeneration) {
@@ -334,6 +408,7 @@ export class CompanionRuntime {
         return;
       }
       this.media = media;
+      const micLabel = media.getAudioTracks?.()[0]?.label ?? "";
       await this.context!.audioWorklet.addModule(
         "/companion-capture.worklet.js",
       );
@@ -352,12 +427,28 @@ export class CompanionRuntime {
         // Seeduplex confirms speech before we stop playback; do not cancel a
         // response from an energy threshold while its tail audio is arriving.
         if (rms > 0.035) this.lastSpeechAt = performance.now();
+        if (rms > 0.002) {
+          this.micHeard = true;
+          clearTimeout(this.silenceTimer);
+          this.silenceTimer = undefined;
+          if (this.state.micSilent) this.set({ micSilent: false });
+        }
+        const now = performance.now();
+        const level = Math.min(1, Number.isFinite(rms) ? rms * 8 : 0);
+        if (
+          now - this.lastMicEmit >= 80 &&
+          (Math.abs(level - this.state.micLevel) > 0.015 ||
+            (level === 0 && this.state.micLevel !== 0))
+        ) {
+          this.lastMicEmit = now;
+          this.set({ micLevel: level });
+        }
         const bytes = new Uint8Array(pcm);
         let value = "";
         for (const b of bytes) value += String.fromCharCode(b);
         this.send({ type: "audio", audio: btoa(value) });
       };
-      this.set({ voice: true });
+      this.set({ voice: true, micLabel, micLevel: 0, micSilent: false });
       this.connect(bootstrap, generation);
     } catch (e) {
       if (generation !== this.voiceGeneration) return;
@@ -398,6 +489,7 @@ export class CompanionRuntime {
       // rejected just like late audio, before they can clear the current turn.
       if (Number.isInteger(e.epoch) && e.epoch < this.audioEpoch) return;
       if (e.type === "ready") {
+        this.voiceMode = e.mode === "live" ? "live" : "volcengine";
         this.send({
           type: "pending_action",
           id: this.state.actions.find((a) => a.kind !== "planning")?.id ?? null,
@@ -405,6 +497,9 @@ export class CompanionRuntime {
         this.pendingInterrupt = undefined;
         this.attempts = 0;
         this.set({ phase: "listening", error: "" });
+      }
+      if (e.type === "thinking") {
+        this.set({ phase: "thinking" });
       }
       if (e.type === "interrupted") {
         if (!Number.isInteger(e.epoch)) return;
@@ -500,6 +595,12 @@ export class CompanionRuntime {
         this.set({ error: "语音会话验证失败，请重新登录后开启。" });
         return;
       }
+      if (event.code === 4007) {
+        const message = this.state.error || errorText("voice_provider_error");
+        this.stopVoice();
+        this.set({ error: message });
+        return;
+      }
       if (++this.attempts > 4) {
         this.stopVoice();
         this.set({ error: "语音连接未能恢复。请重新开启，文字对话仍可使用。" });
@@ -531,9 +632,21 @@ export class CompanionRuntime {
     this.connecting = false;
     this.pendingInterrupt = undefined;
     clearTimeout(this.caption);
+    clearTimeout(this.silenceTimer);
+    this.silenceTimer = undefined;
+    this.micHeard = false;
+    this.lastMicEmit = 0;
+    this.lastOutputEmit = 0;
     this.voiceTranscript = "";
     this.voiceCaption = "";
-    this.set({ voice: false, phase: "idle" });
+    this.set({
+      voice: false,
+      phase: "idle",
+      micLevel: 0,
+      outputLevel: 0,
+      micLabel: "",
+      micSilent: false,
+    });
     clearTimeout(this.reconnect);
     this.send({ type: "stop" });
     this.socket?.close();
@@ -560,6 +673,19 @@ export class CompanionRuntime {
     this.request = abort;
     this.ensurePerformance(turn);
     const modality = options?.modality === "voice" ? "voice" : "text";
+    if (
+      this.state.voice &&
+      this.voiceMode === "live" &&
+      modality === "text" &&
+      this.socket?.readyState === WebSocket.OPEN
+    ) {
+      await this.audio();
+      this.voiceCaption = "";
+      this.providerAudioDone = false;
+      this.set({ phase: "thinking", subtitle: text, error: "" });
+      this.send({ type: "user_text", text });
+      return;
+    }
     const spoken = this.state.voice;
     let answer = "",
       completed = false;
@@ -677,9 +803,16 @@ export class CompanionRuntime {
       if (turn === this.turn) {
         this.set({ subtitle: message });
         if (this.state.voice) {
-          this.send({ type: "text_begin" });
-          this.send({ type: "speak_append", text: message });
-          this.send({ type: "text_end", user: "确认保存", assistant: message });
+          if (this.voiceMode === "live") {
+            this.send({
+              type: "user_text",
+              text: `（系统通知：用户已点击确认保存按钮，结果：${message}。请用一句话简短自然回应，不要再次调用工具。）`,
+            });
+          } else {
+            this.send({ type: "text_begin" });
+            this.send({ type: "speak_append", text: message });
+            this.send({ type: "text_end", user: "确认保存", assistant: message });
+          }
         }
       }
       await this.refresh();

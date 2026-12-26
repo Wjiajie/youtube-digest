@@ -19,11 +19,12 @@ export const AvatarStage = forwardRef<
   {
     value: CompanionPreferences;
     compact?: boolean;
+    framing?: "full" | "portrait";
     onCapabilities?: (caps: AvatarCapabilities) => void;
     onAgentCapabilities?: (caps: AvatarCapabilitiesSnapshot | null) => void;
   }
 >(function AvatarStage(
-  { value, compact, onCapabilities, onAgentCapabilities },
+  { value, compact, framing = "portrait", onCapabilities, onAgentCapabilities },
   ref,
 ) {
   const host = useRef<HTMLDivElement>(null),
@@ -54,7 +55,8 @@ export const AvatarStage = forwardRef<
             onCapabilities?.(caps);
           }
         },
-        compact ? 20 : 160,
+        compact ? 16 : 130,
+        framing,
       );
       applied.current = latest.current;
       void controller.current.setAppearance(latest.current).catch(() => {
@@ -75,7 +77,7 @@ export const AvatarStage = forwardRef<
     };
     // The controller owns mutable WebGL2 state; preference changes do not recreate the context.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [retry, compact]);
+  }, [retry, compact, framing]);
 
   useEffect(() => {
     if (applied.current === value) return;

@@ -25,6 +25,8 @@ vi.mock("ws", async () => {
     readyState = 1;
     sent: any[] = [];
     closed = false;
+    closeCode?: number;
+    closeReason?: string;
     constructor(readonly url = "test-client") {
       super();
       this.readyState = url.startsWith("wss://") ? 0 : 1;
@@ -37,11 +39,13 @@ vi.mock("ws", async () => {
     send(value: string) {
       this.sent.push(JSON.parse(value));
     }
-    close() {
+    close(code?: number, reason?: string) {
       if (this.closed) return;
       this.closed = true;
+      this.closeCode = code;
+      this.closeReason = reason;
       this.readyState = 3;
-      this.emit("close");
+      this.emit("close", code, reason);
     }
     terminate() {
       this.close();
@@ -874,5 +878,211 @@ describe("Seeduplex gateway lifecycle using isolated transport fixtures", () => 
       bridgeEvents.filter((event) => event.kind === "interrupted"),
     ).toHaveLength(0);
     expect(bridgeEvents.find((event) => event.kind === "assistant")).toBeUndefined();
+  });
+});
+
+describe("gemini-live provider (Mode B)", () => {
+  it("connects via native WebSocket with NON_BLOCKING tools, delegates to main brain, and emits audio + cues", async () => {
+    vi.resetModules();
+    vi.stubEnv("COMPANION_VOICE_PROVIDER", "gemini-live");
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-live-key");
+    vi.stubEnv("COMPANION_GATEWAY_SECRET", secret);
+    vi.stubEnv("COMPANION_WEB_ORIGIN", origin);
+
+    const liveSockets: any[] = [];
+    class FakeNativeWebSocket {
+      readyState = 0;
+      sent: any[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+      constructor(readonly url: string) {
+        liveSockets.push(this);
+      }
+      send(raw: string) {
+        this.sent.push(JSON.parse(raw));
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        this.onclose?.({ code, reason });
+      }
+      open() {
+        this.readyState = 1;
+        this.onopen?.();
+      }
+      receive(msg: unknown) {
+        this.onmessage?.({ data: JSON.stringify(msg) });
+      }
+    }
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+
+    const caps = {
+      revision: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+      modelId: "companion-v1",
+      controls: [
+        { kind: "expression", id: "happy", label: "开心" },
+        { kind: "motion", id: "wave", label: "挥手" },
+        { kind: "clothing", id: "outer_jacket", label: "外套" },
+      ],
+    };
+
+    const delegateGate = deferred<any>();
+    bridgeHandler = async (event) => {
+      if (event.kind === "initialize") {
+        return { preferences: { value: { voice: "Aoede" } } };
+      }
+      if (event.kind === "delegate") {
+        return await delegateGate.promise;
+      }
+      return { ok: true };
+    };
+
+    await import("./server.ts");
+    const { WebSocket } = await import("ws");
+    const client = new WebSocket("test-client") as any;
+    harness.servers.at(-1).emit("connection", client, { headers: { origin } });
+    await sendClient(client, {
+      type: "authenticate",
+      ticket: ticket("b9000000-0000-4000-8000-000000000001"),
+      capabilities: caps,
+    });
+
+    const live = liveSockets.at(-1);
+    expect(live).toBeDefined();
+    expect(live.url).toContain("BidiGenerateContent");
+    live.open();
+    const setup = live.sent[0]?.setup;
+    expect(setup.model).toBe("models/gemini-4-live");
+    expect(setup.generationConfig.thinkingConfig).toEqual({
+      thinkingLevel: "LOW",
+    });
+    expect(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe("Aoede");
+    const decls = setup.tools[0].functionDeclarations;
+    expect(decls.map((d: any) => d.name)).toEqual([
+      "delegate_agent",
+      "perform",
+      "avatar_control",
+    ]);
+    for (const d of decls) expect(d.behavior).toBe("NON_BLOCKING");
+
+    live.receive({ setupComplete: {} });
+    await settle();
+    expect(client.sent.find((m: any) => m.type === "ready")).toMatchObject({
+      type: "ready",
+      mode: "live",
+    });
+
+    // Live calls perform + delegate_agent while speaking a filler
+    live.receive({
+      toolCall: {
+        functionCalls: [
+          {
+            id: "fc-perf",
+            name: "perform",
+            args: { expression: "happy", motion: "wave" },
+          },
+          {
+            id: "fc-del",
+            name: "delegate_agent",
+            args: { request: "看看我的学习目标" },
+          },
+        ],
+      },
+    });
+    await settle();
+
+    expect(
+      client.sent.some(
+        (m: any) => m.type === "cue" && m.cue?.kind === "expression" && m.cue?.id === "happy",
+      ),
+    ).toBe(true);
+    expect(bridgeEvents.some((e) => e.kind === "delegate" && e.text === "看看我的学习目标")).toBe(
+      true,
+    );
+
+    // Filler finishes with IN_PROGRESS -> must NOT emit audio_done yet
+    live.receive({
+      serverContent: {
+        outputTranscription: { text: "好呀，我帮你看下。" },
+        modelTurn: { parts: [{ inlineData: { data: "AAAA" } }] },
+        interactionStatus: "IN_PROGRESS",
+        turnComplete: true,
+      },
+    });
+    await settle();
+    expect(client.sent.some((m: any) => m.type === "audio" && m.audio === "AAAA")).toBe(true);
+    expect(client.sent.some((m: any) => m.type === "audio_done")).toBe(false);
+
+    // Resolve delegated main brain turn
+    delegateGate.resolve({
+      confirmed: false,
+      text: "你当前有一个 TypeScript 进阶目标。",
+      cues: [],
+      actions: [],
+    });
+    await settle();
+    const toolResp = live.sent.find(
+      (m: any) => m.toolResponse?.functionResponses?.[0]?.id === "fc-del",
+    );
+    expect(toolResp.toolResponse.functionResponses[0].response).toMatchObject({
+      ok: true,
+      reply: "你当前有一个 TypeScript 进阶目标。",
+    });
+    expect(client.sent.some((m: any) => m.type === "refresh")).toBe(true);
+
+    // Final spoken reformulation finishes with IDLE
+    live.receive({
+      serverContent: {
+        outputTranscription: { text: "你目前正在推进 TypeScript 进阶目标。" },
+        interactionStatus: "IDLE",
+        turnComplete: true,
+      },
+    });
+    await settle();
+    expect(client.sent.some((m: any) => m.type === "audio_done")).toBe(true);
+    // Delegated turns are persisted by main brain, so gateway must NOT double-persist via kind:"turn"
+    expect(bridgeEvents.some((e) => e.kind === "turn")).toBe(false);
+
+    // Casual turn (no delegate) persists via bridge({ kind: "turn" })
+    live.receive({
+      serverContent: {
+        inputTranscription: { text: "早安" },
+        outputTranscription: { text: "早安呀！" },
+        interactionStatus: "IDLE",
+      },
+    });
+    await settle();
+    expect(
+      bridgeEvents.some(
+        (e) => e.kind === "turn" && e.userText === "早安" && e.assistantText === "早安呀！",
+      ),
+    ).toBe(true);
+
+    // Updating capabilities mid-session must wrap tools in { tools: [...] } per BidiGenerateContentContextUpdate proto
+    await sendClient(client, {
+      type: "avatar_capabilities",
+      capabilities: {
+        ...caps,
+        revision: "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
+      },
+    });
+    const ctxUpdate = live.sent.find((m: any) => m.contextUpdate);
+    expect(ctxUpdate).toBeDefined();
+    expect(Array.isArray(ctxUpdate.contextUpdate.tools)).toBe(false);
+    expect(Array.isArray(ctxUpdate.contextUpdate.tools?.tools)).toBe(true);
+    expect(
+      ctxUpdate.contextUpdate.tools.tools[0].functionDeclarations.map((d: any) => d.name),
+    ).toEqual(["delegate_agent", "perform", "avatar_control"]);
+
+    // Upstream 1007 protocol error must notify client and close with 4007 (not 1008/1012)
+    live.close(1007, "Invalid JSON payload");
+    await settle();
+    expect(client.sent).toContainEqual({
+      type: "error",
+      code: "voice_provider_error",
+    });
+    expect(client.closed).toBe(true);
+    expect(client.closeCode).toBe(4007);
   });
 });

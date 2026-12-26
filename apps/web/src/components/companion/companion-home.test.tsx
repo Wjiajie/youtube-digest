@@ -96,7 +96,13 @@ async function click(selector: string) {
     await settle();
   });
 }
+async function openComposer() {
+  if (!host.querySelector("textarea")) {
+    await click('[aria-label="打开文字输入"]');
+  }
+}
 async function enter(text: string) {
+  await openComposer();
   await act(async () => {
     const input = host.querySelector<HTMLTextAreaElement>("textarea")!;
     Object.getOwnPropertyDescriptor(
@@ -192,24 +198,27 @@ afterEach(async () => {
 });
 
 describe("Shayna full-screen home with the real text runtime", () => {
-  it("keeps the stage and composer permanent and places navigation and settings inside the menu", async () => {
+  it("keeps the voice orb primary with text input collapsed by default and navigation inside the menu", async () => {
     await render();
     expect(host.querySelector('[data-testid="avatar-stage"]')).not.toBeNull();
-    expect(host.querySelector("textarea")?.getAttribute("id")).toBe(
-      "companion-input",
-    );
+    expect(host.querySelector("textarea")).toBeNull();
     expect(host.querySelector("nav")).toBeNull();
     expect(host.querySelector('[aria-label="待确认提案"]')).toBeNull();
     expect(host.querySelector('[role="log"]')).toBeNull();
-    // Status remains available to assistive technology but does not occupy
-    // the visible composer requested to stay visually quiet.
+    // Status remains available to assistive technology in a quiet sr-only node.
     expect(host.querySelector('[role="status"]')?.classList.contains("companion-sr-only")).toBe(true);
     expect(host.querySelector('[aria-label="开启连续语音"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="打开文字输入"]')).not.toBeNull();
+    expect(host.querySelector('[aria-label="打开菜单"]')).not.toBeNull();
     expect(host.querySelectorAll("button")).toHaveLength(3);
     expect(host.querySelector("header,.topbar")).toBeNull();
     expect(
       host.querySelector("h1")?.classList.contains("companion-input-label"),
     ).toBe(true);
+    await click('[aria-label="打开文字输入"]');
+    expect(host.querySelector("textarea")?.getAttribute("id")).toBe(
+      "companion-input",
+    );
     expect(
       host.querySelector('label[for="companion-input"]')?.textContent,
     ).toBe("和管家对话");

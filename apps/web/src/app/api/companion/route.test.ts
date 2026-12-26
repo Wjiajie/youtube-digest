@@ -591,4 +591,52 @@ describe("confirmation and model tool isolation", () => {
     expect(duplicate.status).toBe(409);
     expect(fixture.stream).toHaveBeenCalledOnce();
   });
+
+  it("supports Gemini provider selection and signed bridge delegate/turn for Gemini Live Mode B", async () => {
+    vi.stubEnv("COMPANION_LLM_PROVIDER", "gemini");
+    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
+    vi.stubEnv("COMPANION_VOICE_PROVIDER", "gemini-live");
+    cookieIdentity();
+
+    const boot = await (await POST(request({ operation: "bootstrap" }))).json();
+    expect(boot.llmProvider).toBe("gemini");
+    expect(boot.voiceProvider).toBe("gemini-live");
+    expect(boot.textConfigured).toBe(true);
+    expect(boot.voiceConfigured).toBe(true);
+
+    fixture.stream.mockImplementation(({ model }: any) => {
+      expect(model.provider).toBe("gemini-interactions");
+      expect(model.modelId).toBe("gemini-4-hydrogen");
+      return {
+        fullStream: (async function* () {
+          yield { type: "text-delta", text: "目前有一个 TypeScript 目标。" };
+        })(),
+      };
+    });
+
+    const delegateRes = await POST(
+      signed({
+        kind: "delegate",
+        id: crypto.randomUUID(),
+        text: "看看我的学习目标",
+      }),
+    );
+    expect(delegateRes.status).toBe(200);
+    const delegated = await delegateRes.json();
+    expect(delegated.ok).toBe(true);
+    expect(delegated.confirmed).toBe(false);
+    expect(delegated.text).toBe("目前有一个 TypeScript 目标。");
+
+    const turnRes = await POST(
+      signed({
+        kind: "turn",
+        userId: crypto.randomUUID(),
+        userText: "早上好",
+        assistantId: crypto.randomUUID(),
+        assistantText: "早安！今天想推进哪一步？",
+      }),
+    );
+    expect(turnRes.status).toBe(200);
+    expect(await turnRes.json()).toEqual({ ok: true });
+  });
 });

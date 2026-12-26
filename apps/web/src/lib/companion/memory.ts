@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isCompanionLlmConfigured } from "../agent/companion-model";
 import type { Message } from "./contracts";
 import { readMessages, type CompanionContext } from "./store";
 import { contextBytes, fitContextText } from "./context-budget";
@@ -122,7 +123,7 @@ const inFlight = new Map<string, Promise<void>>();
 const retryAfter = new Map<string, number>();
 export function compactConversation(ctx: CompanionContext, summarize?: MemorySummarizer): Promise<void> {
   if (process.env.BLUEPRINT_COMPANION_MEMORY_ENABLED === "false") return Promise.resolve();
-  if (!summarize && (process.env.BLUEPRINT_COMPANION_ENABLED !== "true" || !process.env.DEEPSEEK_API_KEY))
+  if (!summarize && (process.env.BLUEPRINT_COMPANION_ENABLED !== "true" || !isCompanionLlmConfigured()))
     return Promise.resolve();
   const key = `${ctx.actor.userId}:${ctx.conversationId}`;
   if (inFlight.has(key)) return inFlight.get(key)!;

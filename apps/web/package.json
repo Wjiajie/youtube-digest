@@ -3,7 +3,7 @@
   "version": "3.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node ../../scripts/dev-web.mjs",
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
@@ -15,6 +15,7 @@
     "@blueprint/puppet-2d": "3.0.0",
     "@blueprint/ui": "3.0.0",
     "@electric-sql/pglite": "0.3.14",
+    "@google/genai": "^3.8.0",
     "@sentry/nextjs": "^10.71.0",
     "@streamdown/cjk": "1.0.3",
     "@supabase/ssr": "0.12.5",

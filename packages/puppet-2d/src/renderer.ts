@@ -116,7 +116,28 @@ export function computeAutoFitCamera(
   viewportHeight: number,
   reservedBottom = 160,
   zoomFactor = 1,
+  framing: "full" | "portrait" = "full",
 ): CameraView {
+  if (framing === "portrait") {
+    const visibleHeight = bounds.height * 0.72;
+    const topPad = Math.max(24, Math.min(56, viewportHeight * 0.055));
+    const usableHeight = Math.max(
+      120,
+      viewportHeight - topPad - Math.max(0, reservedBottom * 0.15),
+    );
+    const usableWidth = Math.max(120, viewportWidth - 24);
+    const baseScale = Math.min(
+      usableWidth / Math.max(1, bounds.width),
+      usableHeight / Math.max(1, visibleHeight),
+    );
+    const scale = baseScale * Math.max(0.5, Math.min(2.5, zoomFactor));
+    const cx = bounds.x + bounds.width * 0.5;
+    return {
+      scale,
+      offsetX: viewportWidth * 0.5 - cx * scale,
+      offsetY: topPad - bounds.y * scale,
+    };
+  }
   const usableHeight = Math.max(120, viewportHeight - reservedBottom - 24);
   const usableWidth = Math.max(120, viewportWidth - 24);
   const baseScale = Math.min(
@@ -158,6 +179,7 @@ export class PuppetWebGL2Renderer {
   private readonly clothingVisibility = new Map<string, boolean>();
   private zoomFactor = 1;
   private reservedBottom = 160;
+  private framing: "full" | "portrait" = "full";
   private disposed = false;
 
   constructor(
@@ -165,6 +187,7 @@ export class PuppetWebGL2Renderer {
     manifest: RigManifest,
     textures: Map<string, TexImageSource>,
     reservedBottom = 160,
+    framing: "full" | "portrait" = "full",
   ) {
     this.canvas = canvas;
     const gl = canvas.getContext("webgl2", {
@@ -178,6 +201,7 @@ export class PuppetWebGL2Renderer {
     this.gl = gl;
     this.manifest = manifest;
     this.reservedBottom = reservedBottom;
+    this.framing = framing;
 
     for (const group of manifest.clothingGroups) {
       this.clothingVisibility.set(group.id, group.defaultVisible);
@@ -244,6 +268,7 @@ export class PuppetWebGL2Renderer {
       viewH,
       this.reservedBottom,
       this.zoomFactor,
+      this.framing,
     );
 
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -276,17 +301,21 @@ export class PuppetWebGL2Renderer {
       // Role-aware baseline animation so rigs work smoothly even with minimal bindings
       if (part.role === "eyelid_closed_L") {
         alpha = params.eyeOpenL < 0.25 ? 1 - params.eyeOpenL / 0.25 : 0;
+        tx += params.headYaw * 6;
+        ty += params.headPitch * -5;
       } else if (part.role === "eyelid_closed_R") {
         alpha = params.eyeOpenR < 0.25 ? 1 - params.eyeOpenR / 0.25 : 0;
+        tx += params.headYaw * 6;
+        ty += params.headPitch * -5;
       } else if (part.role === "mouth_lip_closed") {
-        alpha = params.mouthOpen < 0.14 ? 1 - params.mouthOpen / 0.14 : 0;
+        alpha = params.mouthOpen < 0.12 ? 1 - params.mouthOpen / 0.12 : 0;
       } else if (
         part.role === "mouth_cavity" ||
         part.role === "mouth_lip_open" ||
         part.role === "mouth_tongue" ||
         part.role === "mouth_teeth"
       ) {
-        alpha = params.mouthOpen >= 0.08 ? Math.min(1, (params.mouthOpen - 0.06) * 4.5) : 0;
+        alpha = params.mouthOpen >= 0.05 ? Math.min(1, (params.mouthOpen - 0.04) * 5.0) : 0;
       } else if (part.role === "blush") {
         alpha = params.blush;
       }

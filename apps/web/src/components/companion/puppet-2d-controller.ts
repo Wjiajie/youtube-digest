@@ -6,6 +6,7 @@ import {
   type ExpressionId,
   type MotionId,
   type RigManifest,
+  type VoicePhase,
 } from "@blueprint/puppet-2d";
 import {
   avatarControlSchema,
@@ -41,6 +42,8 @@ export interface AvatarController extends AvatarAgentAdapter {
   cue(cue: AvatarCue, turn: number): void;
   setTurn(turn: number): void;
   setLipLevel(value: number): void;
+  setVoicePhase?(phase: VoicePhase): void;
+  setListeningLevel?(level: number): void;
   zoomView(factor: number): void;
   resetView(): void;
   dispose(): void;
@@ -74,7 +77,13 @@ export function buildAgentSnapshotFromRig(
       label: EXPRESSION_LABELS[id] ?? id,
     })),
     ...rig.motions
-      .filter((id) => id === "idle" || id === "wave" || id === "stand")
+      .filter((id) =>
+        id === "idle" ||
+        id === "wave" ||
+        id === "stand" ||
+        id === "nod" ||
+        id === "think",
+      )
       .map((id) => ({
         kind: "motion" as const,
         id,
@@ -127,6 +136,7 @@ export function createPuppet2DController(
   host: HTMLElement,
   onStatus: (status: string, caps?: AvatarCapabilities) => void,
   reservedBottom = 160,
+  framing: "full" | "portrait" = "full",
 ): AvatarController {
   const canvas = document.createElement("canvas");
   canvas.style.width = "100%";
@@ -276,7 +286,13 @@ export function createPuppet2DController(
         if (disposed || token !== loadToken) return;
 
         renderer?.dispose();
-        renderer = new PuppetWebGL2Renderer(canvas, rig, textures, reservedBottom);
+        renderer = new PuppetWebGL2Renderer(
+          canvas,
+          rig,
+          textures,
+          reservedBottom,
+          framing,
+        );
         physics = new PendulumPhysicsSolver(rig.physicsChains);
         activeRig = rig;
         loadedCharacterId = targetId;
@@ -344,6 +360,12 @@ export function createPuppet2DController(
     setLipLevel(level) {
       if (level <= 0.001) animator.resetLip();
       else animator.setLipLevel(level);
+    },
+    setVoicePhase(phase) {
+      animator.setVoicePhase(phase);
+    },
+    setListeningLevel(level) {
+      animator.setListeningLevel(level);
     },
     zoomView(factor) {
       renderer?.zoomView(factor);

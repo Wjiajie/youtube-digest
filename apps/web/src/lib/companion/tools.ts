@@ -10,9 +10,12 @@ import { createPlanningApprovalAccess } from "../agent/planning-approval";
 import { createCloudPathPlanner } from "../agent/cloud-path-planner";
 import {
   planningConfiguration,
-  createPlanningModel,
   createPlanningWorker,
 } from "../agent/planning-runtime";
+import {
+  createCompanionLanguageModel,
+  isCompanionLlmConfigured,
+} from "../agent/companion-model";
 import {
   appendMessage,
   checked,
@@ -152,8 +155,8 @@ export async function executeTool(
       ? await (await import("./local-database")).localDatabase()
       : null;
     const config = local ? null : planningConfiguration();
-    const apiKey = local ? process.env.DEEPSEEK_API_KEY : config?.apiKey;
-    if (!apiKey || (!local && !config))
+    const configured = local ? isCompanionLlmConfigured() : !!config;
+    if (!configured)
       return {
         ok: false,
         code: "planning_disabled",
@@ -217,7 +220,7 @@ export async function executeTool(
       const result = await createCloudPathPlanner({
         ...ctx,
         worker: local?.worker ?? createPlanningWorker(config!, accessToken),
-        model: createPlanningModel(apiKey),
+        model: createCompanionLanguageModel("planning"),
       }).run(
         {
           runId,

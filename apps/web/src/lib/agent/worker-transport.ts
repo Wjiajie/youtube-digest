@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { publicSupabaseConfig } from "../env";
+import { resolveCompanionLlmProvider } from "./companion-model";
 
 type Stage = "planning" | "clarification" | "resource" | "translation" | "explanation";
 const settings = {
@@ -14,7 +15,9 @@ const settings = {
 export function workerConfiguration(stage: Stage) {
   const setting = settings[stage];
   if (process.env[setting.enabled] !== "true") return null;
-  const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+  const apiKey = stage === "planning" && resolveCompanionLlmProvider() === "gemini"
+    ? process.env.GEMINI_API_KEY?.trim()
+    : process.env.DEEPSEEK_API_KEY?.trim();
   const workerKey = process.env[setting.secret]?.trim();
   if (!apiKey || !workerKey || workerKey.length < 32 || /^sb_(secret|publishable)_/.test(workerKey)
     || /^[^.]+\.[^.]+\.[^.]+$/.test(workerKey)) return null;

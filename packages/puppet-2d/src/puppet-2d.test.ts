@@ -208,5 +208,37 @@ describe("PuppetAnimator and framing", () => {
     expect(desktop.scale).toBeGreaterThan(0.5);
     expect(mobile.scale).toBeGreaterThan(0.4);
     expect(mobile.scale).toBeLessThan(desktop.scale);
+
+    const portrait = computeAutoFitCamera(bounds, 1440, 900, 130, 1, "portrait");
+    expect(portrait.scale).toBeGreaterThan(desktop.scale);
+    expect(portrait.offsetY + bounds.y * portrait.scale).toBeGreaterThanOrEqual(0);
+  });
+
+  it("drives expressive head, brow, and sway choreography during speaking and thinking phases", () => {
+    const anim = new PuppetAnimator();
+    anim.setVoicePhase("speaking");
+    anim.setLipLevel(0.75);
+    let maxRoll = 0;
+    let maxPitch = 0;
+    let maxSway = 0;
+    let maxBrow = 0;
+    for (let i = 0; i < 60; i++) {
+      const p = anim.step(0.02);
+      maxRoll = Math.max(maxRoll, Math.abs(p.headRoll));
+      maxPitch = Math.max(maxPitch, Math.abs(p.headPitch));
+      maxSway = Math.max(maxSway, Math.abs(p.bodySwayX));
+      maxBrow = Math.max(maxBrow, p.browY_L);
+    }
+    expect(maxRoll).toBeGreaterThan(0.15);
+    expect(maxPitch).toBeGreaterThan(0.12);
+    expect(maxSway).toBeGreaterThan(0.2);
+    expect(maxBrow).toBeGreaterThan(0.1);
+
+    anim.reset();
+    anim.setVoicePhase("thinking");
+    let p = anim.step(0.02);
+    for (let i = 0; i < 40; i++) p = anim.step(0.02);
+    expect(p.headRoll).toBeLessThan(-0.15);
+    expect(p.headYaw).toBeGreaterThan(0.1);
   });
 });
